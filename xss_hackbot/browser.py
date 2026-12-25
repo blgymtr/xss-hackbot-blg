@@ -1,0 +1,195 @@
+"""Headless Chromium confirmation (XSS execution proof) and DOM sink tracking.
+
+Optional: requires `playwright` + `playwright install chromium`.
+The scanner opens the injected URL in a fresh context, listens for dialogs
+(alert/prompt/confirm), and records DOM sink writes (innerHTML, outerHTML,
+document.write, insertAdjacentHTML, eval, Function, setTimeout) that contain
+alert-like payload strings.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import time
+
+try:  # optional dependency
+    from playwright.sync_api import sync_playwright, Error as PlaywrightError
+    PLAYWRIGHT_OK = True
+except Exception:  # pragma: no cover - env without playwright
+    sync_playwright = None  # type: ignore
+    PlaywrightError = Exception  # type: ignore
+    PLAYWRIGHT_OK = False
+
+
+_INSTRUMENT_JS = r"""
+(function () {
+  if (window.__xsshb_hooked) return;
+  window.__xsshb_hooked = true;
+  window.__xsshb_sink_hits = [];
+  var MARK = /alert\s*\(|confirm\s*\(|prompt\s*\(|onerror\s*=\s*|onload\s*=\s*|javascript:/i;
+  function rec(sink, val) {
+    try {
+      var s = (val === undefined || val === null) ? '' : String(val);
+      if (MARK.test(s)) window.__xsshb_sink_hits.push({ sink: sink, value: s.slice(0, 240) });
+    } catch (e) {}
+  }
+  var proto = window.Element && window.Element.prototype;
+  if (proto) {
+    try {
+      var d = Object.getOwnPropertyDescriptor(proto, 'innerHTML');
+      if (d && d.set) Object.defineProperty(proto, 'innerHTML', { get: d.get, set: function (v) { rec('innerHTML', v); return d.set.call(this, v); }, configurable: true });
+    } catch (e) {}
+    try {
+      var d2 = Object.getOwnPropertyDescriptor(proto, 'outerHTML');
+      if (d2 && d2.set) Object.defineProperty(proto, 'outerHTML', { get: d2.get, set: function (v) { rec('outerHTML', v); return d2.set.call(this, v); }, configurable: true });
+    } catch (e) {}
+    try { var iah = proto.insertAdjacentHTML; if (iah) proto.insertAdjacentHTML = function (p, s) { rec('insertAdjacentHTML', s); return iah.call(this, p, s); }; } catch (e) {}
+  }
+  try { var dw = document.write; document.write = function (s) { rec('document.write', s); return dw.apply(document, arguments); }; } catch (e) {}
+  try { var dwl = document.writeln; document.writeln = function (s) { rec('document.writeln', s); return dwl.apply(document, arguments); }; } catch (e) {}
+  try { var ev = window.eval; window.eval = function (s) { rec('eval', s); return ev.call(window, s); }; } catch (e) {}
+  try {
+    var F = window.Function;
+    window.Function = function () { try { rec('Function', Array.prototype.join.call(arguments, ',')); } catch (e) {} return F.apply(null, arguments); };
+  } catch (e) {}
+  try {
+    var st = window.setTimeout;
+    window.setTimeout = function (fn, ms) { try { if (typeof fn === 'string') rec('setTimeout', fn); } catch (e) {} return st.apply(window, arguments); };
+  } catch (e) {}
+})();
+"""
+
+
+class BrowserVerifier:
+    """One shared headless Chromium; call confirm() sequentially."""
+
+    def __init__(self, timeout_ms: int = 7000, headless: bool = True, proof_dir: str = ""):
+        self.timeout_ms = int(timeout_ms)
+        self.headless = headless
+        self.proof_dir = proof_dir
+        self._pw = None
+        self._browser = None
+
+    @staticmethod
+    def available() -> bool:
+        return PLAYWRIGHT_OK
+
+    def start(self) -> None:
+        if not PLAYWRIGHT_OK:
+            raise RuntimeError("playwright is not installed (pip install playwright && playwright install chromium)")
+        if self._browser is not None:
+            return
+        self._pw = sync_playwright().start()
+        self._browser = self._pw.chromium.launch(headless=self.headless)
+
+    def close(self) -> None:
+        try:
+            if self._browser is not None:
+                self._browser.close()
+        finally:
+            self._browser = None
+            try:
+                if self._pw is not None:
+                    self._pw.stop()
+            finally:
+                self._pw = None
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _screenshot_path(self, url: str, payload: str) -> str:
+        os.makedirs(self.proof_dir, exist_ok=True)
+        digest = hashlib.sha1((url + "|" + payload).encode("utf-8", "replace")).hexdigest()[:12]
+        return os.path.join(self.proof_dir, f"confirm-{digest}.png")
+
+    def confirm(self, url: str, *, headers: dict | None = None, cookies: dict | None = None,
+                postmessage_payload: str | None = None, payload_for_name: str = "",
+                wait_ms: int = 1800) -> dict:
+        """Open *url* in a fresh context and report whether a dialog fired."""
+        from urllib.parse import urlsplit
+
+        if self._browser is None:
+            raise RuntimeError("browser not started")
+        dialogs: list[str] = []
+        t0 = time.time()
+        ctx = self._browser.new_context(ignore_https_errors=True, extra_http_headers=headers or {})
+        page = None
+        try:
+            parts = urlsplit(url)
+            origin = f"{parts.scheme}://{parts.netloc}"
+            if cookies:
+                jar = [{"name": k, "value": v, "url": origin} for k, v in cookies.items()]
+                try:
+                    ctx.add_cookies(jar)
+                except Exception:
+                    pass
+
+            page = ctx.new_page()
+            page.set_default_timeout(self.timeout_ms)
+
+            def _on_dialog(d):
+                try:
+                    dialogs.append(d.message)
+                except Exception:
+                    dialogs.append("")
+                try:
+                    d.dismiss()
+                except Exception:
+                    pass
+
+            page.on("dialog", _on_dialog)
+            try:
+                page.add_init_script(_INSTRUMENT_JS)
+            except Exception:
+                pass
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            except Exception:
+                # navigation timeout is common for pages with hanging subresources
+                pass
+            if postmessage_payload is not None:
+                try:
+                    page.evaluate("(p) => window.postMessage(p, '*')", postmessage_payload)
+                except Exception:
+                    pass
+            try:
+                page.wait_for_timeout(wait_ms)
+            except Exception:
+                pass
+            hits = []
+            try:
+                hits = page.evaluate("() => window.__xsshb_sink_hits || []")
+            except Exception:
+                hits = []
+            shot = ""
+            if self.proof_dir and (dialogs or hits):
+                try:
+                    shot = self._screenshot_path(url, payload_for_name)
+                    page.screenshot(path=shot, full_page=False)
+                except Exception:
+                    shot = ""
+            return {
+                "confirmed": bool(dialogs),
+                "dialogs": dialogs[:3],
+                "sink_hits": (hits or [])[:6],
+                "screenshot": shot,
+                "elapsed": round(time.time() - t0, 2),
+                "error": "",
+            }
+        except Exception as exc:
+            return {"confirmed": False, "dialogs": [], "sink_hits": [], "screenshot": "",
+                    "elapsed": round(time.time() - t0, 2), "error": str(exc)[:160]}
+        finally:
+            try:
+                if page is not None:
+                    page.close()
+            except Exception:
+                pass
+            try:
+                ctx.close()
+            except Exception:
+                pass

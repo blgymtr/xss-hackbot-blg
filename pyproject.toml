@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xss-hackbot"
+version = "0.1.0"
+description = "Context-aware XSS reflection scanner with WAF-bypass payloads, optional headless-browser confirmation and a local dashboard"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+browser = ["requests>=2.31", "playwright>=1.40"]
+
+[project.scripts]
+xss-hackbot = "xss_hackbot.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["xss_hackbot*"]
