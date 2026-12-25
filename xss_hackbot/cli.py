@@ -65,6 +65,18 @@ def _merge_config(args, base: ScanConfig | None = None) -> ScanConfig:
         cfg.extra_params = list(dict.fromkeys(cfg.extra_params + list(args.extra_param)))
     if getattr(args, "inject_header", None):
         cfg.header_inject_names = list(args.inject_header)
+    if getattr(args, "proxy", None):
+        cfg.proxy = args.proxy
+    if getattr(args, "telegram_token", None):
+        cfg.telegram_bot_token = args.telegram_token
+    if getattr(args, "telegram_chat", None):
+        cfg.telegram_chat_id = args.telegram_chat
+    if getattr(args, "telegram", False):
+        cfg.telegram_on_confirmed = True
+    if getattr(args, "reports", False):
+        cfg.auto_reports = True
+    if getattr(args, "reports_dir", None):
+        cfg.reports_dir = args.reports_dir
     for k, v in (getattr(args, "header", None) or []):
         if k.lower() == "user-agent":
             cfg.user_agent = v
@@ -93,6 +105,9 @@ def cmd_scan(args) -> int:
         urls = list(dict.fromkeys(urls + more))
     if args.har:
         more = passive_from_files(args.har, scope, cfg.skip_static, log=log)
+        urls = list(dict.fromkeys(urls + more))
+    if args.burp_xml:
+        more = passive_from_files(args.burp_xml, scope, cfg.skip_static, log=log)
         urls = list(dict.fromkeys(urls + more))
 
     if not urls:
@@ -208,6 +223,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--active", action="store_true", help="run bounded active discovery before scanning")
     s.add_argument("--file", action="append", help="URL list text file (authorised observations)")
     s.add_argument("--har", action="append", help="HAR export file (authorised browser observations)")
+    s.add_argument("--burp-xml", action="append", help="Burp Suite XML export (sitemap items) to import URLs from")
+    s.add_argument("--proxy", default=None, help="route HTTP(S) via a proxy, e.g. Burp: http://127.0.0.1:8080")
+    s.add_argument("--telegram", action="store_true", help="Telegram alert on confirmed findings")
+    s.add_argument("--telegram-token", default=None, help="Telegram bot token (or env TELEGRAM_BOT_TOKEN)")
+    s.add_argument("--telegram-chat", default=None, help="Telegram chat id (or env TELEGRAM_CHAT_ID)")
+    s.add_argument("--reports", action="store_true", help="write a bug-bounty report draft per confirmed finding")
+    s.add_argument("--reports-dir", default=None, help="folder for report drafts (default reports/)")
     s.add_argument("--skip-static", dest="skip_static", action="store_true", default=None)
     s.add_argument("--no-skip-static", dest="skip_static", action="store_false")
     s.add_argument("--only-params", dest="only_params", action="store_true", default=None)

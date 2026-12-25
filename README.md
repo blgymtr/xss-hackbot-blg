@@ -19,6 +19,7 @@ analysis, WAF-bypass payload mutations, optional headless Chromium confirmation
 | Findings | `Severity | Type | Parameter | Payload | HTTP | Context | URL` — `Reflected`, `Confirmed`, `Dom` |
 | Output | live log, counters (Targets, Injection points, Requests, Reflected, Confirmed, WAF, Elapsed), progress bar, ETA, auto-saved `results/scan_YYYYMMDD_HHMMSS.json` + markdown summary |
 | Dashboard | `python -m xss_hackbot ui` → localhost:8777 (stdlib only, no external assets) |
+| Integrations | Burp Suite: `--proxy http://127.0.0.1:8080` (all HTTP + browser traffic through Burp) and `--burp-xml` (import URLs from a Burp sitemap/items export) · Telegram alert on confirmed findings (`--telegram`, `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`) · auto bug-bounty report drafts (`--reports`, one markdown per confirmed finding) · multi-target scans (URL list, file or Burp XML) |
 
 Screenshot-by-screenshot feature map: [`docs/FEATURES.md`](docs/FEATURES.md).
 
@@ -45,6 +46,11 @@ python -m xss_hackbot scan "https://target.example/" --scope "*.target.example" 
 python -m xss_hackbot lab --port 8927
 python -m xss_hackbot scan "http://127.0.0.1:8927/search?q=1" --browser --no-save
 
+# 3b) Burp support + Telegram alerts + automatic report drafts
+python -m xss_hackbot scan "https://target.example/?q=1" --scope "*.target.example" \
+  --proxy http://127.0.0.1:8080 --burp-xml burp-sitemap.xml \
+  --telegram --reports --browser --rps 1
+
 # 4) end-to-end self test (starts its own lab on an ephemeral port)
 python -m xss_hackbot self-test
 
@@ -64,7 +70,11 @@ python -m xss_hackbot ui --port 8777
 | `--waf-bypass` / `--no-waf-bypass` | payload mutation + alternate event handlers |
 | `--ai --ai-model ID` | AI payload proposals when nothing runs (`ANTHROPIC_API_KEY` env; snippet redacted) |
 | `--active` | bounded same-scope live discovery before scanning |
-| `--har FILE` / `--file FILE` | passive URL import from authorised observations |
+| `--har FILE` | passive URL import from authorised browser observations |
+| `--burp-xml FILE` | import targets from a Burp Suite XML export (sitemap items) |
+| `--proxy URL` | route HTTP(S) and headless-browser traffic through a proxy (e.g. Burp `http://127.0.0.1:8080`) |
+| `--telegram` | send a Telegram alert on each confirmed finding (token/chat from flags or `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`) |
+| `--reports` / `--reports-dir DIR` | write a bug-bounty report draft (markdown) per confirmed finding (default `reports/`) |
 | `--extra-param NAME` | extra parameter names to inject first |
 | `--inject-header NAME` | header used as injection point (default `Referer`) |
 | `--header NAME VALUE` | traffic-tagging header sent on every request (other than `User-Agent`) |
@@ -118,10 +128,11 @@ xss_hackbot/
   urls.py        URL normalisation, static detection, injection helpers
   wordlists.py   376 hidden-param names
   ratelimit.py   per-host pacing
-  report.py      JSON auto-save + markdown summary
+  report.py      JSON auto-save + markdown summary + per-finding report drafts
+  notify.py      Telegram alert on confirmed findings (opt-in)
   webui.py       local dashboard (stdlib HTTP)
   lab.py         vulnerable multi-context lab for tests/self-test
-tests/           37+ unittest cases (focus/reflection/injection/scanner/webui/browser)
+tests/           44 unittest cases (scope/urls/payloads/reflection/injection/discovery/scanner/webui/browser/integrations)
 docs/FEATURES.md screenshot → feature mapping and "not integrated" notes
 ```
 

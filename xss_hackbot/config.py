@@ -65,6 +65,14 @@ class ScanConfig:
     auth_header_name: str = ""         # e.g. "X-Bug-Bounty"
     auth_header_value: str = ""        # e.g. "HackerOne-researcher"
 
+    # Integrations (Burp / Telegram / report drafts)
+    proxy: str = ""                    # route HTTP(S) via Burp or any proxy, e.g. http://127.0.0.1:8080
+    telegram_bot_token: str = ""       # or env TELEGRAM_BOT_TOKEN
+    telegram_chat_id: str = ""         # or env TELEGRAM_CHAT_ID
+    telegram_on_confirmed: bool = False  # send a Telegram alert when a finding is confirmed
+    auto_reports: bool = False         # write a report draft per confirmed finding
+    reports_dir: str = "reports"
+
     # Output
     results_dir: str = "results"
     save_results: bool = True

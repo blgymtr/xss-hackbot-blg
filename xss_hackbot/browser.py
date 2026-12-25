@@ -63,10 +63,11 @@ _INSTRUMENT_JS = r"""
 class BrowserVerifier:
     """One shared headless Chromium; call confirm() sequentially."""
 
-    def __init__(self, timeout_ms: int = 7000, headless: bool = True, proof_dir: str = ""):
+    def __init__(self, timeout_ms: int = 7000, headless: bool = True, proof_dir: str = "", proxy: str = ""):
         self.timeout_ms = int(timeout_ms)
         self.headless = headless
         self.proof_dir = proof_dir
+        self.proxy = (proxy or "").strip()
         self._pw = None
         self._browser = None
 
@@ -80,7 +81,10 @@ class BrowserVerifier:
         if self._browser is not None:
             return
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(headless=self.headless)
+        launch_kwargs = {"headless": self.headless}
+        if self.proxy:
+            launch_kwargs["proxy"] = {"server": self.proxy}
+        self._browser = self._pw.chromium.launch(**launch_kwargs)
 
     def close(self) -> None:
         try:

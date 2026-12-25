@@ -76,6 +76,13 @@ class Scanner:
         self.limiter = PerHostLimiter(config.rps_per_host)
         self._finding_keys: set[tuple] = set()
         self._finding_seq = 0
+        self._notifier = None
+        if getattr(config, "telegram_on_confirmed", False):
+            from .notify import TelegramNotifier, telegram_config_from_env
+            tok, chat = telegram_config_from_env(config.telegram_bot_token, config.telegram_chat_id)
+            notifier = TelegramNotifier(tok, chat)
+            if notifier.enabled:
+                self._notifier = notifier
 
     # ------------------------------------------------------------------ utils
     def log(self, level: str, msg: str) -> None:
@@ -108,8 +115,21 @@ class Scanner:
         sess = getattr(self._local, "session", None)
         if sess is None:
             sess = requests.Session()
+            if self.config.proxy:
+                sess.proxies = {"http": self.config.proxy, "https": self.config.proxy}
             self._local.session = sess
         return sess
+
+    def _notify(self, finding: Finding) -> None:
+        """Send a Telegram alert for a confirmed finding (opt-in)."""
+        if self._notifier is None:
+            return
+        try:
+            from .notify import format_finding_alert
+            ok = self._notifier.send(format_finding_alert(finding.to_dict()))
+            self.log("INFO", "telegram alert sent" if ok else "telegram alert failed")
+        except Exception as exc:
+            self.log("WARN", f"telegram alert error: {str(exc)[:120]}")
 
     def _headers(self, extra: dict | None = None) -> dict:
         headers = {"User-Agent": self.config.user_agent, "Accept": "*/*"}
@@ -325,7 +345,7 @@ class Scanner:
             self.log("WARN", "playwright not installed — skipping browser phase")
             return
 
-        verifier = BrowserVerifier(timeout_ms=cfg.browser_timeout_ms, proof_dir=cfg.proof_dir)
+        verifier = BrowserVerifier(timeout_ms=cfg.browser_timeout_ms, proof_dir=cfg.proof_dir, proxy=cfg.proxy)
         try:
             verifier.start()
         except Exception as exc:
@@ -349,11 +369,13 @@ class Scanner:
                     seen_confirm.add(key)
                     self._bump(confirmed=1)
                     dialog = (result["dialogs"] or [""])[0]
-                    self._emit_finding(Finding(
+                    finding = Finding(
                         id=0, severity="high", type="Confirmed", parameter=cand.point.label,
                         payload=cand.payload, http=cand.http, context=cand.context,
                         url=cand.url, note=f"dialog: {dialog}"[:200], proof=str(result.get("screenshot", "")),
-                    ))
+                    )
+                    self._emit_finding(finding)
+                    self._notify(finding)
                     self.log("VULN", f"CONFIRMED {cand.point.label} payload={cand.payload[:60]}")
 
             # 2) DOM injection points (fragment + postMessage)
@@ -381,12 +403,14 @@ class Scanner:
                         seen_confirm.add(key)
                         self._bump(confirmed=1)
                         dialog = (result["dialogs"] or [""])[0]
-                        self._emit_finding(Finding(
+                        finding = Finding(
                             id=0, severity="high", type="Dom", parameter=point.label,
                             payload=pers, http=result.get("http", 200), context="dom",
                             url=point.url, note=f"dialog: {dialog}"[:200],
                             proof=str(result.get("screenshot", "")),
-                        ))
+                        )
+                        self._emit_finding(finding)
+                        self._notify(finding)
                         self.log("VULN", f"CONFIRMED DOM {point.label} payload={pers[:60]}")
                         break
         finally:
@@ -442,6 +466,15 @@ class Scanner:
                 self.log("INFO", f"results auto-saved -> {path}")
             except Exception as exc:
                 self.log("WARN", f"could not save results: {str(exc)[:120]}")
+        if cfg.auto_reports:
+            try:
+                from .report import write_finding_drafts
+                draft_paths = write_finding_drafts(report, cfg.reports_dir)
+                if draft_paths:
+                    report["report_drafts"] = draft_paths
+                    self.log("INFO", f"report drafts -> {cfg.reports_dir} ({len(draft_paths)} file(s))")
+            except Exception as exc:
+                self.log("WARN", f"report drafts failed: {str(exc)[:120]}")
         self._emit_stats()
         self.log("DONE", summary_line(self.stats.to_dict()))
         return report

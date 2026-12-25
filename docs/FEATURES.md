@@ -40,6 +40,28 @@ payload/WAF study (`battery.py`, `server.py`, `report.md`, `waf_results*.json`).
 
 `tools/xsslab` was the first prototype:
 
-* `battery.py` (68 payloads) → `payloads.BASE_PAYLOADS`
-* `server.py` (multi-context lab) → `xss_hackbot/lab.py` (extended: `/waf`, `/dom`, `/pm`, `/header`, `/cookie`, `/json`, `/forms`, `/search`)
-* `report.md` WAF matrix (case, whitespace, alternate events, entities, tag splits) → `payloads.waf_variants`, `WAF_BYPASS_PAYLOADS`, `ALT_EVENTS`
+* `battery.py` (68 payloads) -> `payloads.BASE_PAYLOADS`
+* `server.py` (multi-context lab) -> `xss_hackbot/lab.py` (extended: `/waf`, `/dom`, `/pm`, `/header`, `/cookie`, `/json`, `/forms`, `/search`)
+* `report.md` WAF matrix (case, whitespace, alternate events, entities, tag splits) -> `payloads.waf_variants`, `WAF_BYPASS_PAYLOADS`, `ALT_EVENTS`
+
+## Video-only capabilities (no source available)
+
+Video: https://www.youtube.com/watch?v=z5I_oLwOM50
+("I Built the Best XSS Hackbot for Bug Bounty", Lostsec / Coffinxp, 7:02, 3955 views).
+There is **no public repository** for this tool (the author's GitHub only lists
+`loxs`, `payloads`, `scripts`, … — not this hackbot). The channel's auto-caption
+track returned empty and the transcript endpoint answered 400, so the feature
+list below comes from the video's screenshots plus the author's public tweet
+(https://x.com/lostsec_/status/2136096870309273954): "built-in WAF bypass,
+multi-target scanning, Telegram alerts, Burp Suite support, automatic bug
+bounty reports, AI-powered".
+
+| Video-only capability | Implementation here |
+|---|---|
+| Telegram alerts | `notify.TelegramNotifier` + `notify.format_finding_alert`; hooks in `scanner._notify` for `Confirmed`/`Dom` findings; config `telegram_bot_token`, `telegram_chat_id`, `telegram_on_confirmed`; env `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`; CLI `--telegram [--telegram-token --telegram-chat]`; dashboard **Alerts** tab |
+| Burp Suite support | `--proxy http://127.0.0.1:8080` routes both HTTP requests (`requests.Session.proxies`) and headless Chromium (`BrowserVerifier` launch proxy) through Burp; `--burp-xml FILE` imports URLs from a Burp XML export (`discovery.load_burp_xml_urls`), also accepted by Passive discovery (`.xml`) |
+| Automatic bug bounty reports | `report.build_finding_report` + `report.write_finding_drafts`; one markdown draft per `Confirmed`/`Dom` finding under `reports/` (summary, affected, PoC payload, steps, impact, remediation); CLI `--reports [--reports-dir]`; also saves `report_drafts` paths in the JSON report |
+| Multi-target scanning | accept any number of targets (CLI positional, URL file, HAR, Burp XML); all injection points share the thread pool and per-host limiter |
+| AI-powered | `ai_assist.ask_for_payloads` (opt-in, redacted snippet, model id from `--ai-model` / `XSS_HACKBOT_AI_MODEL`, key `ANTHROPIC_API_KEY`) |
+| Built-in WAF bypass | `payloads.waf_variants` + `WAF_BYPASS_PAYLOADS` + `ALT_EVENT_PAYLOADS`; per-host rate limiter and WAF-block detection in `scanner._http`/`_phase2` |
+
