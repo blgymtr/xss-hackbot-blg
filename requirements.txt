@@ -1,0 +1,3 @@
+requests>=2.31
+# optional — headless browser proof / DOM confirmation
+playwright>=1.40
