@@ -51,6 +51,33 @@ class BrowserConfirmTests(unittest.TestCase):
         finally:
             v.close()
 
+    def test_redirect_url_parser_quirk(self):
+        from urllib.parse import quote
+
+        v = BrowserVerifier(timeout_ms=6000)
+        v.start()
+        try:
+            url = self.base + "/redirect?next_url=" + quote("lol:javascript:alert(737374)")
+            res = v.confirm(url)
+            self.assertTrue(res["confirmed"], res)
+            self.assertIn("737374", res["dialogs"][0])
+        finally:
+            v.close()
+
+    def test_scanner_detects_dom_redirect(self):
+        from xss_hackbot.config import ScanConfig
+        from xss_hackbot.scanner import Scanner
+
+        cfg = ScanConfig(
+            threads=2, rps_per_host=60.0, browser=True, save_results=False,
+            scopes=["127.0.0.1"], skip_static=False, max_targets=5,
+            hidden_param_limit=1, max_payloads_per_point=2, max_browser_checks=4,
+            dom_redirect_max_params=2, dom_redirect_max_checks=4,
+        )
+        rep = Scanner(cfg).run([self.base + "/redirect?next_url=/home"])
+        hits = [f for f in rep["findings"] if str(f.get("parameter", "")).startswith("dom-redirect:")]
+        self.assertTrue(hits, rep["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

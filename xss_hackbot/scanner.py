@@ -76,6 +76,7 @@ class Scanner:
         self.limiter = PerHostLimiter(config.rps_per_host)
         self._finding_keys: set[tuple] = set()
         self._finding_seq = 0
+        self._targets: list[str] = []
         self._notifier = None
         if getattr(config, "telegram_on_confirmed", False):
             from .notify import TelegramNotifier, telegram_config_from_env
@@ -413,11 +414,76 @@ class Scanner:
                         self._notify(finding)
                         self.log("VULN", f"CONFIRMED DOM {point.label} payload={pers[:60]}")
                         break
+            # 3) DOM redirect-sink probe (URL parser quirk)
+            self._dom_redirect_probe(verifier)
         finally:
             try:
                 verifier.close()
             except Exception:
                 pass
+
+    def _dom_redirect_probe(self, verifier) -> None:
+        """Probe redirect-style parameters for DOM XSS via the URL-parser quirk.
+
+        Sends values such as `lol:javascript:alert(uid)` into query params
+        (next_url, redirect, return, ...) and opens the URL in Chromium. A
+        dialog confirms that a client-side redirect helper (e.g. keeping only
+        `new URL(value, origin).pathname + search`) re-exposed a javascript: URL.
+        """
+        cfg = self.config
+        if not getattr(cfg, "dom_redirect_probe", True):
+            return
+        total_budget = int(getattr(cfg, "dom_redirect_max_checks", 24) or 0)
+        max_params = max(1, int(getattr(cfg, "dom_redirect_max_params", 8)))
+        if total_budget <= 0:
+            return
+
+        from .payloads import REDIRECT_PARAMS, redirect_payloads, redirect_waf_bypass_payloads
+        from .urls import inject_query, query_names
+
+        budget = total_budget
+        tried = 0
+        targets = list(self._targets) or []
+        for target in targets:
+            if budget <= 0 or self._stop.is_set():
+                break
+            tbudget = max(1, total_budget // max(1, len(targets)))
+            names = list(query_names(target))
+            for p in REDIRECT_PARAMS:
+                if p not in names:
+                    names.append(p)
+            names = names[:max_params]
+            for pname in names:
+                if budget <= 0 or tbudget <= 0 or self._stop.is_set():
+                    break
+                uid = random.randint(100000, 999999)
+                direct = redirect_payloads(uid)
+                waf_payloads = redirect_waf_bypass_payloads(uid)
+                # parser-quirk payload first, then direct javascript:, then WAF evasion
+                attempts = [direct[1], direct[0], waf_payloads[0]]
+                for payload in attempts:
+                    if budget <= 0 or tbudget <= 0 or self._stop.is_set():
+                        break
+                    url = inject_query(target, pname, payload)
+                    budget -= 1
+                    tbudget -= 1
+                    tried += 1
+                    result = verifier.confirm(url, payload_for_name=payload)
+                    if result.get("confirmed"):
+                        dialog = (result.get("dialogs") or [""])[0]
+                        self._bump(confirmed=1)
+                        finding = Finding(
+                            id=0, severity="high", type="Dom",
+                            parameter=f"dom-redirect:{pname}", payload=payload,
+                            http=int(result.get("http", 0) or 0), context="dom", url=url,
+                            note=f"dialog: {dialog}"[:200],
+                            proof=str(result.get("screenshot", "")),
+                        )
+                        self._emit_finding(finding)
+                        self._notify(finding)
+                        self.log("VULN", f"CONFIRMED DOM redirect {pname} payload={payload[:80]}")
+                        return
+        self.log("INFO", f"dom redirect probe: {tried} check(s)")
 
     # ------------------------------------------------------------------- run
     def run(self, urls: list[str], discovered: dict | None = None) -> dict:
@@ -428,6 +494,7 @@ class Scanner:
         self.log("INFO", "xss-hackbot ready. Authorised targets only.")
         before = len(urls or [])
         targets = prepare_targets(urls or [], cfg, self.scope)
+        self._targets = list(targets)
         self.log("INFO", f"targets: {before} -> {len(targets)} ({max(0, before - len(targets))} dropped)")
         points = build_injection_points(targets, cfg, discovered or {})
         self.stats.targets = len(targets)
