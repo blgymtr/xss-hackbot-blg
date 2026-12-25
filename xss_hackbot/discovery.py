@@ -132,6 +132,8 @@ class Crawler:
         self.scope = scope or Scope(config.scopes, config.exclusions)
         self.limiter = limiter or PerHostLimiter(config.rps_per_host)
         self.session = session or requests.Session()
+        if getattr(config, "proxy", ""):
+            self.session.proxies = {"http": config.proxy, "https": config.proxy}
 
     def _headers(self) -> dict:
         headers = {"User-Agent": self.config.user_agent, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
@@ -258,6 +260,22 @@ def load_text_urls(path: str) -> list[str]:
     return out
 
 
+def load_burp_xml_urls(path: str) -> list[str]:
+    """Extract request URLs from a Burp Suite XML export (sitemap / saved items)."""
+    import xml.etree.ElementTree as ET
+
+    out: list[str] = []
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        return out
+    for item in root.iter("item"):
+        url = (item.findtext("url") or "").strip()
+        if url.startswith(("http://", "https://")):
+            out.append(url)
+    return out
+
+
 def passive_from_files(paths: list[str], scope: Scope | None = None, skip_static: bool = True,
                        log=None) -> list[str]:
     """Import authorised-observation URLs from HAR / text files."""
@@ -270,6 +288,8 @@ def passive_from_files(paths: list[str], scope: Scope | None = None, skip_static
         try:
             if path.lower().endswith(".har"):
                 got = load_har_urls(path)
+            elif path.lower().endswith(".xml"):
+                got = load_burp_xml_urls(path)
             else:
                 got = load_text_urls(path)
         except Exception as exc:

@@ -36,6 +36,7 @@ class BotState:
         self.discovered: dict = {"urls": [], "form_params": {}, "js_params": []}
         self.started_at = ""
         self.discover_note = ""
+        self.alerts: list[dict] = []
 
     def log(self, level: str, msg: str) -> None:
         with self.lock:
@@ -50,8 +51,17 @@ class BotState:
                 if len(self.logs) > 1200:
                     self.logs = self.logs[-900:]
         elif event.get("type") == "finding":
+            f = event["finding"]
             with self.lock:
-                self.findings.append(event["finding"])
+                self.findings.append(f)
+                if f.get("type") in ("Confirmed", "Dom"):
+                    self.alerts.append({
+                        "ts": time.strftime("%H:%M:%S"),
+                        "parameter": f.get("parameter", ""),
+                        "context": f.get("context", ""),
+                        "payload": f.get("payload", ""),
+                        "url": f.get("url", ""),
+                    })
         elif event.get("type") == "stats":
             with self.lock:
                 self.stats = event.get("stats") or {}
@@ -72,6 +82,7 @@ class BotState:
                 return False
             self.running = True
             self.findings = []
+            self.alerts = []
             self.stats = {}
             self.started_at = datetime.now(timezone.utc).strftime("%H:%M:%S")
             discovery = dict(self.discovered)
@@ -138,6 +149,7 @@ class BotState:
                 "targets": self.targets[-200:],
                 "stats": self.stats,
                 "findings": list(self.findings),
+                "alerts": list(self.alerts[-50:]),
                 "logs": self.logs[-300:],
                 "discoverNote": self.discover_note,
                 "payloadCounts": payload_counts(),
@@ -216,6 +228,7 @@ pre{background:#0b1324;border:1px solid #1f2f4e;border-radius:6px;padding:8px;ma
       <button data-tab="payloads" onclick="showTab('payloads',this)">Payloads</button>
       <button data-tab="engine" onclick="showTab('engine',this)">Engine</button>
       <button data-tab="network" onclick="showTab('network',this)">Network</button>
+      <button data-tab="alerts" onclick="showTab('alerts',this)">Alerts</button>
     </div>
     <div class="tab on" id="tab-targets">
       <div class="ph" style="margin:-10px -12px 8px;background:#0f1930">Find URLs</div>
@@ -266,13 +279,24 @@ pre{background:#0b1324;border:1px solid #1f2f4e;border-radius:6px;padding:8px;ma
       <div class="grid2" style="margin-top:8px">
         <div><span class="lbl">Results dir</span><input type="text" id="resultsDir"/></div>
         <div><span class="lbl">Proof dir (optional screenshots)</span><input type="text" id="proofDir"/></div>
+        <div><span class="lbl">Proxy (Burp) e.g. http://127.0.0.1:8080</span><input type="text" id="proxy"/></div>
+        <div><span class="lbl">Reports dir (auto drafts)</span><input type="text" id="reportsDir"/></div>
+        <div><span class="lbl">Telegram bot token (or env)</span><input type="text" id="tgToken"/></div>
+        <div><span class="lbl">Telegram chat id (or env)</span><input type="text" id="tgChat"/></div>
       </div>
+      <label class="row"><input type="checkbox" id="telegramOn"/> Telegram alert on confirmed finding</label>
+      <label class="row"><input type="checkbox" id="reportsOn"/> Write a report draft per confirmed finding</label>
       <div class="note"><button class="small" onclick="saveConfig()">Save settings</button></div>
     </div>
     <div class="tab" id="tab-network">
       <div class="ph" style="margin:-10px -12px 8px;background:#0f1930">Network / stats</div>
       <pre id="netDump">{}</pre>
       <div class="note">All requests are rate-limited per host and in scope. Redirects are only followed inside scope.</div>
+    </div>
+    <div class="tab" id="tab-alerts">
+      <div class="ph" style="margin:-10px -12px 8px;background:#0f1930">Alerts — confirmed findings</div>
+      <pre id="alertsDump">[]</pre>
+      <div class="note">Telegram alert status is reported in the live log when enabled (--telegram / env TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID).</div>
     </div>
   </div>
   <div class="rightcol">
@@ -327,7 +351,13 @@ function collectConfig(){
     auth_header_name:document.getElementById("authName").value,
     auth_header_value:document.getElementById("authValue").value,
     results_dir:document.getElementById("resultsDir").value||"results",
-    proof_dir:document.getElementById("proofDir").value||""
+    proof_dir:document.getElementById("proofDir").value||"",
+    proxy:document.getElementById("proxy").value||"",
+    reports_dir:document.getElementById("reportsDir").value||"reports",
+    telegram_bot_token:document.getElementById("tgToken").value||"",
+    telegram_chat_id:document.getElementById("tgChat").value||"",
+    telegram_on_confirmed:document.getElementById("telegramOn").checked,
+    auto_reports:document.getElementById("reportsOn").checked
   };
 }
 function applyConfig(c){
@@ -347,6 +377,12 @@ function applyConfig(c){
   document.getElementById("authValue").value=c.auth_header_value||"";
   document.getElementById("resultsDir").value=c.results_dir||"results";
   document.getElementById("proofDir").value=c.proof_dir||"";
+  document.getElementById("proxy").value=c.proxy||"";
+  document.getElementById("reportsDir").value=c.reports_dir||"reports";
+  document.getElementById("tgToken").value=c.telegram_bot_token||"";
+  document.getElementById("tgChat").value=c.telegram_chat_id||"";
+  document.getElementById("telegramOn").checked=!!c.telegram_on_confirmed;
+  document.getElementById("reportsOn").checked=!!c.auto_reports;
   if(c.injection){document.querySelectorAll("[data-inj]").forEach(function(ch){if(ch.getAttribute("data-inj") in c.injection) ch.checked=!!c.injection[ch.getAttribute("data-inj")];});}
 }
 function saveConfig(){fetch("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(collectConfig())}).then(function(){load();});}
@@ -380,6 +416,7 @@ function render(s){
   lg.innerHTML=logs.map(function(l){return '<div class="lvl-'+esc(l.level)+'"><span class="ts">'+esc(l.ts)+'</span>'+esc(l.level)+'  '+esc(l.msg)+'</div>';}).join("");
   lg.scrollTop=lg.scrollHeight;
   document.getElementById("netDump").textContent=JSON.stringify(st,null,1);
+  document.getElementById("alertsDump").textContent=JSON.stringify(s.alerts||[],null,1);
   if(!window.__cfgLoaded&&s.config){applyConfig(s.config);window.__cfgLoaded=true;}
 }
 function load(){fetch("/api/state").then(function(r){return r.json()}).then(render).catch(function(){});}
