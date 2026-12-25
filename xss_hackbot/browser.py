@@ -60,14 +60,29 @@ _INSTRUMENT_JS = r"""
 """
 
 
+def normalize_engine(name: str) -> str:
+    """Map common browser names to a Playwright browser type."""
+    n = (name or "").strip().lower()
+    if n in ("chrome", "chromium", "google-chrome", "edge", "msedge", "chromium-browser"):
+        return "chromium"
+    if n in ("firefox", "gecko"):
+        return "firefox"
+    if n in ("webkit", "safari"):
+        return "webkit"
+    return "chromium"
+
+
 class BrowserVerifier:
     """One shared headless Chromium; call confirm() sequentially."""
 
-    def __init__(self, timeout_ms: int = 7000, headless: bool = True, proof_dir: str = "", proxy: str = ""):
+    def __init__(self, timeout_ms: int = 7000, headless: bool = True, proof_dir: str = "",
+                 proxy: str = "", engine: str = "chromium", wait_ms: int = 1800):
         self.timeout_ms = int(timeout_ms)
         self.headless = headless
         self.proof_dir = proof_dir
         self.proxy = (proxy or "").strip()
+        self.engine = normalize_engine(engine)
+        self.wait_ms = int(wait_ms)
         self._pw = None
         self._browser = None
 
@@ -84,7 +99,8 @@ class BrowserVerifier:
         launch_kwargs = {"headless": self.headless}
         if self.proxy:
             launch_kwargs["proxy"] = {"server": self.proxy}
-        self._browser = self._pw.chromium.launch(**launch_kwargs)
+        browser_type = getattr(self._pw, self.engine, None) or self._pw.chromium
+        self._browser = browser_type.launch(**launch_kwargs)
 
     def close(self) -> None:
         try:
@@ -112,12 +128,13 @@ class BrowserVerifier:
 
     def confirm(self, url: str, *, headers: dict | None = None, cookies: dict | None = None,
                 postmessage_payload: str | None = None, payload_for_name: str = "",
-                wait_ms: int = 1800) -> dict:
+                wait_ms: int | None = None) -> dict:
         """Open *url* in a fresh context and report whether a dialog fired."""
         from urllib.parse import urlsplit
 
         if self._browser is None:
             raise RuntimeError("browser not started")
+        wait_ms = self.wait_ms if wait_ms is None else int(wait_ms)
         dialogs: list[str] = []
         t0 = time.time()
         ctx = self._browser.new_context(ignore_https_errors=True, extra_http_headers=headers or {})

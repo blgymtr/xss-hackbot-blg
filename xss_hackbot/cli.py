@@ -5,6 +5,8 @@
   python -m xss_hackbot lab [--port 8927]
   python -m xss_hackbot payloads [--context html|script|attr-dq|...]
   python -m xss_hackbot self-test
+  python -m xss_hackbot cli -u URL [lostsec-style flat flags]
+  python -m xss_hackbot -u URL [lostsec-style flat flags]   (no subcommand)
 """
 from __future__ import annotations
 
@@ -198,7 +200,13 @@ def cmd_self_test(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="xss-hackbot", description="context-aware XSS reflection scanner (authorised targets only)")
+    p = argparse.ArgumentParser(
+        prog="xss-hackbot",
+        description="context-aware XSS reflection scanner (authorised targets only)",
+        epilog="Lostsec-style flat CLI mode: 'python -m xss_hackbot cli -h' "
+               "(or pass flat flags directly without a subcommand, e.g. "
+               "python -m xss_hackbot -u https://target.example/?q=1 --scope '*.target.example' --no-browser)",
+    )
     p.add_argument("--version", action="version", version=f"xss-hackbot {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -263,12 +271,40 @@ def build_parser() -> argparse.ArgumentParser:
 
     st = sub.add_parser("self-test", help="end-to-end scan against the local lab")
     st.set_defaults(func=cmd_self_test)
+
+    from .cli_flat import add_flat_arguments, cmd_cli
+
+    c = sub.add_parser("cli", help="lostsec-style flat CLI mode (also usable as bare flags without a subcommand)")
+    add_flat_arguments(c)
+    c.set_defaults(func=cmd_cli)
     return p
 
 
+_COMMANDS = {"scan", "ui", "lab", "payloads", "self-test", "cli"}
+
+
+def _is_flat_invocation(argv: list[str]) -> bool:
+    """True when argv starts with flat-mode flags instead of a known subcommand."""
+    if not argv:
+        return False
+    first = argv[0]
+    if first in _COMMANDS:
+        return False
+    if first in ("-h", "--help", "--version"):
+        return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if _is_flat_invocation(args_list):
+        from .cli_flat import build_flat_parser
+
+        parser = build_flat_parser(prog="xss-hackbot")
+        args = parser.parse_args(args_list)
+        return args.func(args)
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(args_list)
     return args.func(args)
 
 

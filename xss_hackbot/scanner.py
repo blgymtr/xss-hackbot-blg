@@ -78,12 +78,19 @@ class Scanner:
         self._finding_seq = 0
         self._targets: list[str] = []
         self._notifier = None
+        self._discord_notifier = None
+        self._ai_points_used = 0
         if getattr(config, "telegram_on_confirmed", False):
             from .notify import TelegramNotifier, telegram_config_from_env
             tok, chat = telegram_config_from_env(config.telegram_bot_token, config.telegram_chat_id)
             notifier = TelegramNotifier(tok, chat)
             if notifier.enabled:
                 self._notifier = notifier
+        if getattr(config, "discord_on_confirmed", False):
+            from .notify import DiscordNotifier
+            dnotifier = DiscordNotifier(getattr(config, "discord_webhook_url", ""))
+            if dnotifier.enabled:
+                self._discord_notifier = dnotifier
 
     # ------------------------------------------------------------------ utils
     def log(self, level: str, msg: str) -> None:
@@ -122,20 +129,30 @@ class Scanner:
         return sess
 
     def _notify(self, finding: Finding) -> None:
-        """Send a Telegram alert for a confirmed finding (opt-in)."""
-        if self._notifier is None:
+        """Send alerts for a confirmed finding (Telegram / Discord, both opt-in)."""
+        if self._notifier is None and self._discord_notifier is None:
             return
         try:
             from .notify import format_finding_alert
-            ok = self._notifier.send(format_finding_alert(finding.to_dict()))
-            self.log("INFO", "telegram alert sent" if ok else "telegram alert failed")
+            text = format_finding_alert(finding.to_dict())
+            if self._notifier is not None:
+                ok = self._notifier.send(text)
+                self.log("INFO", "telegram alert sent" if ok else "telegram alert failed")
+            if self._discord_notifier is not None:
+                ok = self._discord_notifier.send(text)
+                self.log("INFO", "discord alert sent" if ok else "discord alert failed")
         except Exception as exc:
-            self.log("WARN", f"telegram alert error: {str(exc)[:120]}")
+            self.log("WARN", f"alert error: {str(exc)[:120]}")
 
     def _headers(self, extra: dict | None = None) -> dict:
         headers = {"User-Agent": self.config.user_agent, "Accept": "*/*"}
         if self.config.auth_header_name and self.config.auth_header_value:
             headers[self.config.auth_header_name] = self.config.auth_header_value
+        if getattr(self.config, "cookie_header", ""):
+            headers["Cookie"] = self.config.cookie_header
+        for k, v in (getattr(self.config, "extra_headers", None) or {}).items():
+            if k:
+                headers[str(k)] = str(v)
         if extra:
             headers.update(extra)
         return headers
@@ -145,6 +162,9 @@ class Scanner:
         """One logical request with manual same-scope redirects (max 3)."""
         current = url
         started = time.time()
+        delay = float(getattr(self.config, "delay", 0.0) or 0.0)
+        if delay > 0:
+            time.sleep(delay)
         for _hop in range(4):
             self.limiter.acquire(host_of(current))
             try:
@@ -232,19 +252,34 @@ class Scanner:
 
     def _phase2_payloads(self, context: str) -> list[str]:
         cfg = self.config
-        batch: list[str] = []
-        batch += context_payloads(context)[:4]
-        if cfg.waf_bypass:
-            batch += WAF_BYPASS_PAYLOADS[:4]
-            batch += ALT_EVENT_PAYLOADS[:2]
-            batch += BASE_PAYLOADS[:2]
+        filtered = list(getattr(cfg, "payload_filter", None) or [])
+        all_mode = bool(getattr(cfg, "all_payloads", False))
+        if filtered:
+            from .payloads import resolve_payload_filter
+            deduped = resolve_payload_filter(filtered, context)
+            cap = len(deduped)
+        elif all_mode:
+            batch: list[str] = []
+            batch += context_payloads(context)
+            batch += WAF_BYPASS_PAYLOADS
+            batch += ALT_EVENT_PAYLOADS
+            batch += BASE_PAYLOADS
+            deduped = list(dict.fromkeys(batch))
+            cap = len(deduped)
         else:
-            batch += BASE_PAYLOADS[:4]
-        deduped = list(dict.fromkeys(batch))
-        cap = max(1, int(cfg.max_payloads_per_point))
+            batch = []
+            batch += context_payloads(context)[:4]
+            if cfg.waf_bypass:
+                batch += WAF_BYPASS_PAYLOADS[:4]
+                batch += ALT_EVENT_PAYLOADS[:2]
+                batch += BASE_PAYLOADS[:2]
+            else:
+                batch += BASE_PAYLOADS[:4]
+            deduped = list(dict.fromkeys(batch))
+            cap = max(1, int(cfg.max_payloads_per_point))
         if cfg.payload_limit and cfg.payload_limit > 0:
             cap = min(cap, int(cfg.payload_limit))
-        return deduped[:cap]
+        return deduped[:max(0, cap)]
 
     def _phase2(self, probes: list[ReflectionProbe]) -> list[ConfirmCandidate]:
         cfg = self.config
@@ -293,18 +328,20 @@ class Scanner:
                 res, spec = self._attempt(point, pers)
                 if res["blocked"] and self.config.waf_bypass:
                     # retry with a few WAF-evasion mutations of this payload
-                    for j, variant in enumerate(waf_variants(pers, self.config.waf_variants_per_payload)):
-                        if self._stop.is_set():
+                    if getattr(cfg, "adaptive", True):
+                        for j, variant in enumerate(waf_variants(pers, self.config.waf_variants_per_payload)):
+                            if self._stop.is_set():
+                                break
+                            res2, spec2 = self._attempt(point, variant)
+                            if res2["blocked"]:
+                                continue
+                            refl2 = find_reflection(res2["body"], variant)
+                            if refl2.reflected and refl2.raw:
+                                record(point, res2, spec2, variant, refl2, uid + 1000 + j)
+                                found_raw = True
                             break
-                        res2, spec2 = self._attempt(point, variant)
-                        if res2["blocked"]:
-                            continue
-                        refl2 = find_reflection(res2["body"], variant)
-                        if refl2.reflected and refl2.raw:
-                            record(point, res2, spec2, variant, refl2, uid + 1000 + j)
-                            found_raw = True
-                        break
-                    continue
+                    if getattr(cfg, "skip_blocked", True):
+                        continue
                 if not res["body"]:
                     continue
                 refl = find_reflection(res["body"], pers)
@@ -314,21 +351,40 @@ class Scanner:
 
             # AI assist: only when nothing raw ran for this point
             if self.config.ai and not found_raw and not self._stop.is_set():
-                candidates_ai, note = ask_for_payloads(
-                    probe.snippet, probe.context, tried, n=self.config.ai_max_payloads,
-                    model=self.config.ai_model, url=point.url,
-                )
-                self.log("INFO", f"AI ({point.label}): {note}")
-                for k, cand in enumerate(candidates_ai):
-                    if self._stop.is_set():
-                        break
-                    pers = personalize(cand, uid_base + 500 + k)
-                    res, spec = self._attempt(point, pers)
-                    if not res["body"]:
-                        continue
-                    refl = find_reflection(res["body"], pers)
-                    if refl.reflected and refl.raw:
-                        record(point, res, spec, pers, refl, uid_base + 500 + k)
+                rounds = max(1, int(getattr(cfg, "ai_rounds", 1) or 1))
+                max_points = int(getattr(cfg, "ai_max_points", 0) or 0)
+                use_ai = True
+                if max_points > 0:
+                    with self._lock:
+                        if self._ai_points_used >= max_points:
+                            use_ai = False
+                        else:
+                            self._ai_points_used += 1
+                if not use_ai:
+                    self.log("INFO", f"AI ({point.label}): skipped (ai-points budget {max_points} reached)")
+                else:
+                    for rnd in range(rounds):
+                        if self._stop.is_set() or found_raw:
+                            break
+                        candidates_ai, note = ask_for_payloads(
+                            probe.snippet, probe.context, tried, n=self.config.ai_max_payloads,
+                            model=self.config.ai_model, url=point.url,
+                        )
+                        self.log("INFO", f"AI ({point.label}) round {rnd + 1}/{rounds}: {note}")
+                        if not candidates_ai:
+                            break
+                        for k, cand in enumerate(candidates_ai):
+                            if self._stop.is_set():
+                                break
+                            pers = personalize(cand, uid_base + 500 + rnd * 100 + k)
+                            tried.append(pers)
+                            res, spec = self._attempt(point, pers)
+                            if not res["body"]:
+                                continue
+                            refl = find_reflection(res["body"], pers)
+                            if refl.reflected and refl.raw:
+                                record(point, res, spec, pers, refl, uid_base + 500 + rnd * 100 + k)
+                                found_raw = True
 
         with ThreadPoolExecutor(max_workers=max(1, cfg.threads)) as pool:
             list(pool.map(work, probes))
@@ -346,13 +402,20 @@ class Scanner:
             self.log("WARN", "playwright not installed — skipping browser phase")
             return
 
-        verifier = BrowserVerifier(timeout_ms=cfg.browser_timeout_ms, proof_dir=cfg.proof_dir, proxy=cfg.proxy)
+        engines = list(getattr(cfg, "browsers", None) or ["chromium"])
+        engine = engines[0] if engines else "chromium"
+        headless = bool(getattr(cfg, "browser_headless", True))
+        proof_dir = cfg.proof_dir if getattr(cfg, "screenshots", True) else ""
+        wait_ms = int(getattr(cfg, "browser_wait_ms", 1800) or 1800)
+        verifier = BrowserVerifier(timeout_ms=cfg.browser_timeout_ms, proof_dir=proof_dir, proxy=cfg.proxy,
+                                   headless=headless, engine=engine, wait_ms=wait_ms)
         try:
             verifier.start()
         except Exception as exc:
             self.log("WARN", f"browser start failed: {str(exc)[:140]}")
             return
-        self.log("INFO", f"headless browser ready (chromium, {cfg.browser_pages} page slot)")
+        self.log("INFO", f"browser ready ({verifier.engine}, {cfg.browser_pages} page slot, "
+                         f"{'headless' if headless else 'visible'})")
         seen_confirm: set[tuple] = set()
         try:
             # 1) candidate reflections from phase 2
@@ -491,6 +554,7 @@ class Scanner:
         self.stats = ScanStats()
         self.stats.started_at = time.time()
         self.findings = []
+        self._ai_points_used = 0
         self.log("INFO", "xss-hackbot ready. Authorised targets only.")
         before = len(urls or [])
         targets = prepare_targets(urls or [], cfg, self.scope)
