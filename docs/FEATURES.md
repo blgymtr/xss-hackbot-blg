@@ -82,3 +82,100 @@ Source: https://mushroom.cat/bugbounty/one-link-account-takeover-url-parser-xss
 | Severity lesson | The writeup notes the rating was bumped from High to Critical (`CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H` = 9.6) after finding an availability/integrity vector; map every functionality before settling the CVSS. |
 
 
+
+## Lostsec-style flat CLI mode
+
+The `lostsec-xss` `xss_engine.py -h` flag surface is implemented as a flat CLI
+mode (`xss_hackbot/cli_flat.py`) that can be invoked either through the `cli`
+subcommand or with bare flags (no subcommand). Existing subcommands
+(`scan|ui|lab|payloads|self-test`) keep their own parsers.
+
+```bash
+# explicit subcommand or bare flags
+python -m xss_hackbot cli -u "https://target.example/search?q=1" --scope "*.target.example" --no-browser
+python -m xss_hackbot -u "https://target.example/search?q=1" --scope "*.target.example" --no-browser
+
+# list import + passive allow-domain + opt-in injection points
+python -m xss_hackbot cli -l urls.txt --passive target.example \
+  --headers --inject-headers "Referer,X-Forwarded-For" --cookies --dom --postmessage
+
+# stdin when no target flag is given (non-tty stdin)
+cat urls.txt | python -m xss_hackbot --scope "*.target.example" --no-browser
+
+# discovery, mining, state/resume, report output, verbose
+python -m xss_hackbot -u "https://target.example/" --scope "*.target.example" \
+  --discover --mine --mine-list js-params.txt --state results/state.json --resume \
+  -o results/report.json -v
+
+# notification setup helpers (print/validate only; never send)
+python -m xss_hackbot --setup-telegram
+python -m xss_hackbot --setup-discord
+```
+
+Flat-mode defaults: browser proof on unless `--no-browser` (skipped with a WARN
+when Playwright/Chromium is missing); query/path/extension/hidden/form points on;
+`--headers`, `--cookies`, `--dom` (fragment + DOM redirect probe) and
+`--postmessage` are opt-in; Telegram/Discord alerts auto-enable when credentials
+exist unless `--no-telegram` / `--no-discord`; per-host rate stays 5 req/s by default.
+
+### Flag table
+
+| Flag(s) | Where it lands / behaviour |
+|---|---|
+| `-u`, `--url URL` | target URL (repeatable) → normalised and deduped target list |
+| `-l`, `--list`, `--file LIST` | passive URL import from txt / HAR / Burp XML (`discovery.passive_from_files`) |
+| `--har FILE`, `--burp-xml FILE` | explicit HAR / Burp XML import (repeatable) |
+| `--active [TARGET]` | bounded same-scope active discovery (`discovery.Crawler.active`); optional seed URL |
+| `--passive DOMAIN` | adds `*.DOMAIN` allow glob to scope for list import (accepts URL) |
+| `--scope GLOB`, `--exclude GLOB` | allow / deny host globs (`scope.Scope`) |
+| `--discover` | enables bounded active discovery before scanning |
+| `--params PARAMS`, `--extra-param NAME` | extra parameter names → `ScanConfig.extra_params` |
+| `--mine`, `--mine-list FILE` | param-name mining from URLs / list / JS text (`discovery.mine_params_from_text`) |
+| stdin | if no target input and stdin is not a tty, absolute http(s) URLs are read from stdin |
+| `--no-filter` | `skip_static=False` + clears passive filter unless `--only-params`; stores `no_filter` |
+| `--only-params` | `ScanConfig.only_with_params` |
+| `--no-query`, `--no-path`, `--no-ext` | `InjectionFlags.query/path/extension = False` |
+| `--headers`, `--inject-headers`/`--inject-header` | header injection points; names replace `header_inject_names` (implies `--headers`) |
+| `--cookies` | cookie-value injection point (`xsshb`) |
+| `--dom` | `InjectionFlags.fragment` + `dom_redirect_probe` |
+| `--postmessage` | `InjectionFlags.postmessage` |
+| `-p`, `--payloads PAYLOADS` | payload filter: set names / 1-based ids / literal payloads (`payloads.resolve_payload_filter`) |
+| `--all-payloads` | `ScanConfig.all_payloads`; every battery payload, ignores per-point cap |
+| `--max-per-point N`, `--payload-limit N` | existing per-point caps |
+| `-t`, `--threads N` | `ScanConfig.threads` |
+| `-b`, `--browsers LIST` | `ScanConfig.browsers` (`chromium`/`firefox`/`webkit`, comma list; `BrowserVerifier(engine=…)`) |
+| `--rps N`, `--timeout N`, `--delay N` | per-host rate, HTTP timeout, extra delay before each request |
+| `--wait N` | seconds after browser page load → `browser_wait_ms` (`BrowserVerifier(wait_ms=…)`) |
+| `--browser` / `--no-browser` | `ScanConfig.browser` (flat default: on) |
+| `--show-browser` | `browser_headless=False` (implies browser on) |
+| `--browser-pages N` | `ScanConfig.browser_pages` |
+| `--no-adapt` | `ScanConfig.adaptive=False` — skips WAF-variant retries on blocked payloads |
+| `--waf-bypass` / `--no-waf-bypass`, `--waf-max N` | `waf_bypass`, `waf_variants_per_payload` |
+| `--ai`, `--ai-points N`, `--ai-rounds N`, `--ai-model MODEL` | AI assist + point budget (`ai_max_points`), rounds (`ai_rounds`), model |
+| `--max-checks N` / `--max-browser-checks N` | `max_browser_checks` |
+| `--keep-going` | `keep_going=True`; continue past target/request errors |
+| `--no-skip-blocked` | `skip_blocked=False`; analyse WAF-blocked responses for raw reflection |
+| `--no-screenshots`, `--screens-dir DIR` | `screenshots` flag / `proof_dir` |
+| `-c`, `--cookie COOKIE` | raw `Cookie` header (`cookie_header`) |
+| `-H`, `--header HEADER` | extra header (`extra_headers`; `User-Agent`/`Cookie` recognised) |
+| `--proxy URL` | HTTP(S) + browser proxy (`ScanConfig.proxy`) |
+| `--state FILE`, `--resume` | session JSON via `session.py`: save completed targets, skip done targets on resume |
+| `-o`, `--output FILE`, `--json-out FILE` | report JSON output (markdown when `-o` ends with `.md`) |
+| `-v`, `--verbose`, `--quiet`, `--config FILE` | verbose log (effective config/targets), hide INFO, base `ScanConfig` JSON |
+| `--out-dir DIR`, `--proof-dir DIR`, `--no-save`, `--reports`, `--reports-dir DIR` | existing output / report-draft knobs |
+| `--max-targets N`, `--crawl-depth N`, `--hidden-limit N` | existing engine limits |
+| `--telegram`, `--tg-token`, `--tg-chat`, `--setup-telegram` | Telegram alerts (`TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`); setup helper prints/validates only |
+| `--discord-webhook URL`, `--no-discord`, `--setup-discord` | Discord webhook alerts via stdlib `urllib` (`notify.DiscordNotifier`; env `DISCORD_WEBHOOK_URL`); setup helper prints/validates only |
+| `--no-telegram` | disables Telegram alerts even when credentials exist |
+| `--fixed-u` | accepted + stored as `ScanConfig.fixed_url`; documented "keep URL as-is / do not synthesise variants"; conservative (no engine change) |
+
+### Implementation map
+
+* `cli_flat.py` — flat parser (`add_flat_arguments` / `build_flat_parser`), flag→config mapping, input resolution, mining, output writing, `cmd_cli`.
+* `cli.py` — `cli` subcommand plus bare-flag dispatch (`main` chooses flat parser when argv does not start with a known subcommand).
+* `session.py` — state JSON save/load, target-done partition, report merge.
+* `notify.py` — `DiscordNotifier` + `send_discord_webhook` (stdlib `urllib`, no new deps); Telegram notifier unchanged.
+* `discovery.py` — `mine_params_from_text/urls/file`, `extract_urls_from_text`.
+* `payloads.py` — `resolve_payload_filter` for `-p`.
+* `scanner.py` — delay, custom headers/cookie header, Discord alerts, adaptive/skip-blocked switches, all-payloads/filter, AI points/rounds, browser engine/headless/wait/screenshots.
+* `tests/test_cli_flat.py` — parser coverage of the full flag surface, defaults/mapping, input resolution (incl. stdin), URL/injection filters, mining, payload filter, state/resume roundtrip + end-to-end lab scans, Discord webhook (monkeypatched sender, no network), setup helpers, verbose output.

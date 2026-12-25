@@ -6,7 +6,9 @@ id and `telegram_on_confirmed` are all present.
 """
 from __future__ import annotations
 
+import json
 import os
+import urllib.request
 
 import requests
 
@@ -57,5 +59,60 @@ class TelegramNotifier:
                 timeout=self.timeout,
             )
             return bool(r.ok)
+        except Exception:
+            return False
+
+
+# ---------------------------------------------------------------------------
+# Discord webhook notifications (stdlib urllib only — no extra dependency)
+# ---------------------------------------------------------------------------
+DISCORD_CONTENT_LIMIT = 1900
+
+
+def discord_config_from_env(webhook: str = "") -> str:
+    return (webhook or os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
+
+
+def send_discord_webhook(webhook_url: str, text: str, timeout: float = 10.0) -> bool:
+    """POST *text* to a Discord webhook using stdlib urllib. Never raises."""
+    url = (webhook_url or "").strip()
+    if not url or not text:
+        return False
+    try:
+        body = json.dumps({"content": str(text)[:DISCORD_CONTENT_LIMIT]}).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body, method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": "xss-hackbot/0.1"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 0)
+            return 200 <= status < 300
+    except Exception:
+        return False
+
+
+class DiscordNotifier:
+    """Opt-in Discord alert channel (webhook URL from config or env).
+
+    *sender* may be injected for tests; it receives (webhook_url, text, timeout)
+    and returns bool. By default `send_discord_webhook` (stdlib urllib) is used.
+    """
+
+    def __init__(self, webhook_url: str = "", timeout: float = 10.0, sender=None):
+        self.webhook_url = discord_config_from_env(webhook_url)
+        self.timeout = timeout
+        self._sender = sender
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.webhook_url)
+
+    def send(self, text: str) -> bool:
+        if not self.enabled or not text:
+            return False
+        try:
+            if self._sender is not None:
+                return bool(self._sender(self.webhook_url, str(text)[:DISCORD_CONTENT_LIMIT], self.timeout))
+            return send_discord_webhook(self.webhook_url, text, self.timeout)
         except Exception:
             return False

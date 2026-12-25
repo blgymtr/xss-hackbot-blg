@@ -308,6 +308,44 @@ def payload_counts() -> dict[str, int]:
     }
 
 
+def resolve_payload_filter(spec, context: str = "html") -> list[str]:
+    """Resolve a `-p/--payloads` filter into concrete payload strings.
+
+    *spec* is a comma-separated string or a list of tokens. Each token may be:
+      * a set name: `all`, `base`, `waf_bypass`/`waf`, `alt_events`/`alt`,
+        `context`, or a context name (`html`, `script`, `attr-dq`, ...);
+      * a 1-based payload id in `all_base_payloads()` (e.g. `1`);
+      * any other non-empty token, treated as a literal payload.
+    """
+    if isinstance(spec, str):
+        tokens = [t.strip() for t in spec.split(",") if t.strip()]
+    else:
+        tokens = [str(t).strip() for t in (spec or []) if str(t).strip()]
+    universe = all_base_payloads()
+    out: list[str] = []
+    for tok in tokens:
+        low = tok.lower()
+        if low == "all":
+            out += universe
+        elif low == "base":
+            out += BASE_PAYLOADS
+        elif low in ("waf", "waf-bypass", "waf_bypass", "wafbypass"):
+            out += WAF_BYPASS_PAYLOADS
+        elif low in ("alt", "alt-events", "alt_events", "events"):
+            out += ALT_EVENT_PAYLOADS
+        elif low == "context":
+            out += context_payloads(context)
+        elif low in CONTEXT_PAYLOADS:
+            out += CONTEXT_PAYLOADS[low]
+        elif tok.isdigit():
+            idx = int(tok)
+            if 1 <= idx <= len(universe):
+                out.append(universe[idx - 1])
+        else:
+            out.append(tok)
+    return list(dict.fromkeys(out))
+
+
 # ---------------------------------------------------------------------------
 # Redirect sinks + URL-parser quirk DOM-XSS payloads
 # (cf. "One Link to Account Takeover via a URL Parser Quirk", MushroomWasp)

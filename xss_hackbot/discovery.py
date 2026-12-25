@@ -139,6 +139,11 @@ class Crawler:
         headers = {"User-Agent": self.config.user_agent, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
         if self.config.auth_header_name and self.config.auth_header_value:
             headers[self.config.auth_header_name] = self.config.auth_header_value
+        if getattr(self.config, "cookie_header", ""):
+            headers["Cookie"] = self.config.cookie_header
+        for k, v in (getattr(self.config, "extra_headers", None) or {}).items():
+            if k:
+                headers[str(k)] = str(v)
         return headers
 
     def _get(self, url: str) -> str:
@@ -258,6 +263,82 @@ def load_text_urls(path: str) -> list[str]:
             if m:
                 out.append(m.group(0).rstrip(".,)\"'"))
     return out
+
+
+def extract_urls_from_text(text: str) -> list[str]:
+    """Extract absolute http(s) URLs from pasted text / stdin (same rules as files)."""
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _ABS_URL_RE.search(line)
+        if m:
+            out.append(m.group(0).rstrip(".,)\"'"))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Parameter-name mining (--mine / --mine-list): pure text analysis, in memory
+# ---------------------------------------------------------------------------
+_MINE_PARAM_RE = re.compile(r"[?&]([A-Za-z_][A-Za-z0-9_\-\[\]\.]{0,38})=")
+_MINE_RESERVED = {
+    "true", "false", "null", "undefined", "function", "return", "var", "let",
+    "const", "new", "this", "typeof", "void", "delete", "class", "import",
+}
+
+
+def mine_params_from_text(text: str, limit: int = 200) -> list[str]:
+    """Mine parameter names from URL query strings and JS-like key/value text."""
+    out: list[str] = []
+    seen: set[str] = set()
+    text = text or ""
+    for m in _MINE_PARAM_RE.finditer(text):
+        name = m.group(1)
+        low = name.lower()
+        if not name or low in _MINE_RESERVED or low in seen:
+            continue
+        seen.add(low)
+        out.append(name)
+        if len(out) >= limit:
+            return out
+    for m in _JS_PARAM_RE.finditer(text):
+        name = m.group(1) or m.group(2)
+        if not name:
+            continue
+        low = name.lower()
+        if low in _MINE_RESERVED or low in seen:
+            continue
+        seen.add(low)
+        out.append(name)
+        if len(out) >= limit:
+            return out
+    return out
+
+
+def mine_params_from_urls(urls: list[str], limit: int = 200) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for u in urls or []:
+        for name in mine_params_from_text(str(u), limit=limit):
+            low = name.lower()
+            if low in seen:
+                continue
+            seen.add(low)
+            out.append(name)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def mine_params_from_file(path: str, limit: int = 200) -> list[str]:
+    """Mine parameter names from a URL list / JS text file (bounded read)."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read(2_000_000)
+    except Exception:
+        return []
+    return mine_params_from_text(text, limit=limit)
 
 
 def load_burp_xml_urls(path: str) -> list[str]:
