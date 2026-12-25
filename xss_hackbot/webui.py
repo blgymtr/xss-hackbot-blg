@@ -268,6 +268,7 @@ pre{background:#0b1324;border:1px solid #1f2f4e;border-radius:6px;padding:8px;ma
         <div><span class="lbl">Hidden params / target</span><input type="number" id="hiddenLimit" min="1" max="376"/></div>
       </div>
       <label class="row"><input type="checkbox" id="browserOn"/> Headless Chromium proof (dialogs)</label>
+      <label class="row"><input type="checkbox" id="domRedirectOn"/> DOM redirect probe (URL-parser quirk payloads)</label>
       <label class="row"><input type="checkbox" id="wafOn"/> WAF bypass mutations + alternate events</label>
       <label class="row"><input type="checkbox" id="aiOn"/> AI assist (model proposals when nothing runs)</label>
       <span class="lbl">AI model id (or XSS_HACKBOT_AI_MODEL env; key in ANTHROPIC_API_KEY)</span>
@@ -338,6 +339,7 @@ function collectConfig(){
     threads:parseInt(document.getElementById("threads").value||10,10),
     rps_per_host:parseFloat(document.getElementById("rps").value||5),
     browser:document.getElementById("browserOn").checked,
+    dom_redirect_probe:document.getElementById("domRedirectOn").checked,
     browser_pages:parseInt(document.getElementById("browserPages").value||1,10),
     waf_bypass:document.getElementById("wafOn").checked,
     ai:document.getElementById("aiOn").checked,
@@ -364,6 +366,7 @@ function applyConfig(c){
   document.getElementById("threads").value=c.threads;
   document.getElementById("rps").value=c.rps_per_host;
   document.getElementById("browserOn").checked=!!c.browser;
+  document.getElementById("domRedirectOn").checked=c.dom_redirect_probe!==false;
   document.getElementById("browserPages").value=c.browser_pages;
   document.getElementById("wafOn").checked=!!c.waf_bypass;
   document.getElementById("aiOn").checked=!!c.ai;

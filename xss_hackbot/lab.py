@@ -60,6 +60,29 @@ window.addEventListener('message', function (e) {
 </script>
 </body></html>"""
 
+# URL-parser quirk redirect sink (cf. MushroomWasp's "toRelativeUrl" pattern):
+#   new URL(value, origin).pathname.startsWith("//") ? undefined
+#   : pathname + search
+# With a non-special scheme ("lol:javascript:alert(1)") the pathname becomes
+# "javascript:alert(1)" and ends up in location.href -> DOM XSS.
+REDIRECT_PAGE = """<!doctype html><html><body>
+<h1>Redirect sink - URL parser quirk lab</h1><div id="app">loading...</div>
+<script>
+var toRelativeUrl = function (value) {
+  try {
+    var parsed = new URL(value, window.location.origin);
+    return parsed.pathname.startsWith("//") ? undefined : parsed.pathname + parsed.search;
+  } catch (e) { return undefined; }
+};
+var next = new URLSearchParams(window.location.search).get("next_url");
+if (next) {
+  var target = toRelativeUrl(next) || "/";
+  document.getElementById("app").textContent = "redirect target: " + target;
+  window.location.href = target;
+}
+</script>
+</body></html>"""
+
 JSON_PAGE = """<!doctype html><html><body><pre id="out">{data}</pre>
 <script>var apiData = {rawjson};</script></body></html>"""
 
@@ -102,6 +125,9 @@ class LabHandler(BaseHTTPRequestHandler):
 
         if mode == "pm":
             return self._send(200, PM_PAGE.replace("__COMMENT__", payload))
+
+        if mode == "redirect":
+            return self._send(200, REDIRECT_PAGE)
 
         if mode == "header":
             ref = self.headers.get("Referer", "")

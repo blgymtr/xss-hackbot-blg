@@ -150,8 +150,11 @@ class BrowserVerifier:
                 page.add_init_script(_INSTRUMENT_JS)
             except Exception:
                 pass
+            resp_status = 0
             try:
-                page.goto(url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+                if resp is not None:
+                    resp_status = int(resp.status)
             except Exception:
                 # navigation timeout is common for pages with hanging subresources
                 pass
@@ -182,11 +185,12 @@ class BrowserVerifier:
                 "sink_hits": (hits or [])[:6],
                 "screenshot": shot,
                 "elapsed": round(time.time() - t0, 2),
+                "http": resp_status,
                 "error": "",
             }
         except Exception as exc:
             return {"confirmed": False, "dialogs": [], "sink_hits": [], "screenshot": "",
-                    "elapsed": round(time.time() - t0, 2), "error": str(exc)[:160]}
+                    "elapsed": round(time.time() - t0, 2), "http": 0, "error": str(exc)[:160]}
         finally:
             try:
                 if page is not None:

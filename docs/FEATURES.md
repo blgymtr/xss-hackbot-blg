@@ -65,3 +65,20 @@ bounty reports, AI-powered".
 | AI-powered | `ai_assist.ask_for_payloads` (opt-in, redacted snippet, model id from `--ai-model` / `XSS_HACKBOT_AI_MODEL`, key `ANTHROPIC_API_KEY`) |
 | Built-in WAF bypass | `payloads.waf_variants` + `WAF_BYPASS_PAYLOADS` + `ALT_EVENT_PAYLOADS`; per-host rate limiter and WAF-block detection in `scanner._http`/`_phase2` |
 
+## URL-parser quirk DOM XSS (writeup integration)
+
+Source: https://mushroom.cat/bugbounty/one-link-account-takeover-url-parser-xss
+("One Link to Account Takeover via a URL Parser Quirk", MushroomWasp).
+
+| Technique from the writeup | Implementation |
+|---|---|
+| Redirect helper `toRelativeUrl` keeps only `new URL(value, origin).pathname + search` (rejects path starting with `//`) and sets `location.href` | `payloads.redirect_payloads(uid)`: direct `javascript:alert(uid)` and non-special-scheme wrappers `lol:javascript:alert(uid)` / `x:javascript:...` / `a:javascript:...` (for `lol:` the `.pathname` becomes `javascript:alert(uid)`, so stripping the outer scheme yields the inner javascript URL) |
+| WAF blocked `alert`, `confirm`, `prompt`, `fetch`, `document.write`, `String.fromCharCode`, parentheses, square brackets, backticks, `onerror=`, `<`, `data:` (decoded before checking) | `payloads.redirect_waf_bypass_payloads(uid)`: a `javascript:` URL expression that concatenates `<script src="data:text/javascript;base64,<b64>"></script>` at runtime using `'\x3c'` / `'\x3e'` hex escapes and `'dat' + 'a:'` string splitting — the payload text contains no literal `data:`, `alert`, parentheses, brackets or backticks |
+| The blocked direct `?next_url=...` must not stop the test | phase-3 DOM redirect probe tries the parser-quirk payload first, then the direct `javascript:` payload, then the WAF-evasion loader |
+| Redirect parameter surface | `payloads.REDIRECT_PARAMS` (`next_url`, `next`, `redirect`, `redirect_uri`, `return`, `return_to`, `goto`, `dest`, `target`, `to`, `link`, `continue`, `back`, `callback`, ...) — each target's own query params are tried first, then this list, capped by `dom_redirect_max_params` |
+| Headless proof | `scanner._dom_redirect_probe(verifier)` runs inside phase 3 when `browser` is on; a dialog carrying the uid becomes a `Dom` finding with parameter `dom-redirect:<param>` (budget `dom_redirect_max_checks`, default 24 browser opens) |
+| Regression lab | `lab.py` exposes `/redirect?next_url=...`, an exact port of the `toRelativeUrl` helper; the browser test (`tests/test_browser_confirm.py::test_redirect_url_parser_quirk`, `test_scanner_detects_dom_redirect`) proves dialog execution end-to-end |
+| Post-XSS impact escalation | The writeup chains DOM XSS -> JS-readable bearer token from the page bootstrap (`/api/me/bootstrap`) -> a credential-adding endpoint that requires no old password (`POST /api/v4/me/accounts`) -> the new address becomes primary -> `PUT /api/account` (change email using the password just set) -> `DELETE /api/social_accounts?type=google` = permanent ATO. Checklist: (1) read tokens the page JS can access; (2) look for "add login / link account" flows that accept a new password without re-auth; (3) change login email; (4) remove the victim's original login method. |
+| Severity lesson | The writeup notes the rating was bumped from High to Critical (`CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H` = 9.6) after finding an availability/integrity vector; map every functionality before settling the CVSS. |
+
+

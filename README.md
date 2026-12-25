@@ -15,7 +15,7 @@ analysis, WAF-bypass payload mutations, optional headless Chromium confirmation
 | Targets | URL box, **Active discovery** (bounded same-scope live crawl + JS/forms in memory), **Passive** import (HAR export / URL text list), scope globs (`*.target.tld`, `!out-of-scope.target.tld`), skip-static / only-with-parameters toggles |
 | Injection points | query params · path segments + append · file extension · `#fragment` (DOM) · request headers · `postMessage` (DOM) · cookie values · form params · hidden params (376-name wordlist + params found in page JavaScript) |
 | Payloads | 98 de-duplicated payloads: 75 baseline (our xsslab battery) + 31 WAF-bypass + 20 alternate event-handler payloads; context-aware sets for html / attr-dq / attr-sq / script / comment / url / dom; per-payload `waf_variants()` mutations |
-| Engine | threads · req/s per host · WAF bypass · AI assist (optional, redacted) · headless Chromium proof (`browser: on (N)`) |
+| Engine | threads · req/s per host · WAF bypass · AI assist (optional, redacted) · headless Chromium proof (`browser: on (N)`) · DOM redirect probe with URL-parser-quirk payloads (`dom_redirect_probe`) |
 | Findings | `Severity | Type | Parameter | Payload | HTTP | Context | URL` — `Reflected`, `Confirmed`, `Dom` |
 | Output | live log, counters (Targets, Injection points, Requests, Reflected, Confirmed, WAF, Elapsed), progress bar, ETA, auto-saved `results/scan_YYYYMMDD_HHMMSS.json` + markdown summary |
 | Dashboard | `python -m xss_hackbot ui` → localhost:8777 (stdlib only, no external assets) |
@@ -92,10 +92,40 @@ python -m xss_hackbot ui --port 8777
    unique numeric id (`alert(<uid>)`). If the WAF blocks a payload (403 + WAF marker),
    mutations (`waf_variants`) are tried. If nothing runs and AI is enabled, a redacted
    snippet goes to the configured model and its proposed payloads are tested.
-3. **Phase 3 — browser proof.** Headless Chromium opens candidate URLs
+3. **Phase 3 - browser proof.** Headless Chromium opens candidate URLs
    (fragment / postMessage points included); a dialog (`alert`) carrying the uid
    upgrades `Reflected` to `Confirmed`, and DOM sinks are instrumented. Optional
    screenshots go to `--proof-dir`.
+4. **Phase 3b - DOM redirect probe (URL-parser quirk).** For each target, redirect-style
+   parameters (`next_url`, `redirect`, `return`, `goto`, ...) get parser-quirk payloads
+   (`lol:javascript:alert(<uid>)`, direct `javascript:`, plus a WAF-evasion loader built with
+   `\x3c`/`\x27`-style escapes and split `'dat'+'a:'`) and are opened in Chromium:
+   a dialog = `Dom` finding `dom-redirect:<param>`. Bounded by `dom_redirect_max_checks`
+   and `dom_redirect_max_params`.
+
+### URL-parser quirk DOM XSS (redirect sinks)
+
+Based on the writeup "One Link to Account Takeover via a URL Parser Quirk" (MushroomWasp):
+
+```js
+const toRelativeUrl = value => {
+  const parsed = new URL(value, "https://target.com");
+  return parsed.pathname.startsWith("//") ? undefined
+       : parsed.pathname + parsed.search;
+};
+window.location.href = toRelativeUrl(new URLSearchParams(location.search).get("next_url")) ?? "/app/home";
+```
+
+`new URL("lol:javascript:alert(1)", origin)` => `protocol: "lol:"`, `pathname: "javascript:alert(1)"`.
+Keeping only pathname+search exposes a new `javascript:` URL -> DOM XSS.
+
+* `payloads.redirect_payloads(uid)` — `javascript:`, `lol:javascript:`, `x:javascript:`, `a:javascript:`, ...
+* `payloads.redirect_waf_bypass_payloads(uid)` — when the WAF blocks `alert`, parentheses,
+  quotes, `<`, `data:` etc.: a `javascript:` URL whose expression builds
+  `<script src="data:text/javascript;base64,..."></script>` at runtime from
+  `'\x3c'` / `'\x3e'` escapes and `'dat' + 'a:'` concatenation (no literal `data:`,
+  no `alert`, no parentheses/brackets/backticks in the payload text).
+* `REDIRECT_PARAMS` — parameter names the DOM probe uses on every target.
 
 Rate limiting is enforced by a thread-safe per-host reservation limiter
 (`ratelimit.PerHostLimiter`) so worker count never exceeds `--rps`.
@@ -132,7 +162,7 @@ xss_hackbot/
   notify.py      Telegram alert on confirmed findings (opt-in)
   webui.py       local dashboard (stdlib HTTP)
   lab.py         vulnerable multi-context lab for tests/self-test
-tests/           44 unittest cases (scope/urls/payloads/reflection/injection/discovery/scanner/webui/browser/integrations)
+tests/           47 unittest cases (scope/urls/payloads/reflection/injection/discovery/scanner/webui/browser/integrations)
 docs/FEATURES.md screenshot → feature mapping and "not integrated" notes
 ```
 

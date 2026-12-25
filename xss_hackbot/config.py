@@ -32,6 +32,9 @@ class ScanConfig:
     browser: bool = False              # headless Chromium proof
     browser_pages: int = 1             # number of browser pages available
     browser_timeout_ms: int = 7000
+    dom_redirect_probe: bool = True    # DOM redirect-sink probe with URL-parser-quirk payloads
+    dom_redirect_max_params: int = 8   # candidate redirect params per target
+    dom_redirect_max_checks: int = 24  # total browser opens for the DOM redirect probe
     waf_bypass: bool = True            # payload mutations + alternate events
     ai: bool = False                   # "where nothing runs, ask the model"
     ai_model: str = ""                 # provider model id, e.g. from XSS_HACKBOT_AI_MODEL
