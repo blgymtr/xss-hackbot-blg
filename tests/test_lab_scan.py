@@ -3,6 +3,7 @@ import os
 import tempfile
 import threading
 import unittest
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from xss_hackbot.config import ScanConfig
@@ -75,8 +76,86 @@ class LabScanTests(unittest.TestCase):
             with urlopen(Request(base + "/"), timeout=10) as r:
                 html = r.read().decode("utf-8")
             self.assertIn("xss-hackbot", html)
+
+            # cross-origin / non-JSON POSTs are rejected (local dashboard CSRF guard)
+            evil = Request(
+                base + "/api/targets", data=body, method="POST",
+                headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+            )
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(evil, timeout=10)
+            self.assertEqual(ctx.exception.code, 403)
+            ctx.exception.close()
+            plain = Request(
+                base + "/api/targets", data=body, method="POST",
+                headers={"Content-Type": "text/plain"},
+            )
+            with self.assertRaises(HTTPError) as ctx2:
+                urlopen(plain, timeout=10)
+            self.assertEqual(ctx2.exception.code, 403)
+            ctx2.exception.close()
         finally:
             ui.shutdown()
+
+
+class BrowserPhaseWiringTests(unittest.TestCase):
+    def test_phase3_uses_configured_headers_cookies_and_engine_fallback(self):
+        from unittest import mock
+
+        from xss_hackbot import browser as browser_mod
+        from xss_hackbot.injection import InjectionPoint
+        from xss_hackbot.scanner import ConfirmCandidate
+
+        cfg = ScanConfig(
+            browser=True, save_results=False, browser_wait_ms=0,
+            cookie_header="sid=1; theme=dark",
+            auth_header_name="X-Bug-Bounty", auth_header_value="tag",
+            extra_headers={"X-Extra": "v"}, browsers=["firefox", "chromium"],
+        )
+        calls = []
+
+        class FakeVerifier:
+            def __init__(self, **kw):
+                calls.append(("init", kw))
+                self.engine = kw.get("engine")
+
+            def start(self):
+                if self.engine == "firefox":
+                    raise RuntimeError("firefox missing")
+
+            def confirm(self, url, **kw):
+                calls.append(("confirm", url, kw))
+                return {"confirmed": False, "dialogs": [], "sink_hits": [],
+                        "screenshot": "", "http": 200}
+
+            def close(self):
+                calls.append(("close",))
+
+        point = InjectionPoint("query", "https://t.example/?q=1", "q", label="query:q")
+        cand = ConfirmCandidate(
+            point=point, url="https://t.example/?q=1&q=x", payload="<svg onload=alert(123456)>",
+            headers={"Referer": "x"}, cookies={"xsshb": "y"}, context="html", http=200,
+        )
+        with mock.patch.object(browser_mod.BrowserVerifier, "available", return_value=True), \
+                mock.patch.object(browser_mod.BrowserVerifier, "__init__", new=lambda self, **kw: FakeVerifier.__init__(self, **kw)), \
+                mock.patch.object(browser_mod.BrowserVerifier, "start", new=FakeVerifier.start), \
+                mock.patch.object(browser_mod.BrowserVerifier, "confirm", new=FakeVerifier.confirm), \
+                mock.patch.object(browser_mod.BrowserVerifier, "close", new=FakeVerifier.close):
+            Scanner(cfg)._phase3([cand], [point])
+
+        inits = [c[1] for c in calls if c[0] == "init"]
+        self.assertEqual([i["engine"] for i in inits], ["firefox", "chromium"])
+        chromium = inits[1]
+        self.assertEqual(chromium["wait_ms"], 0)
+        self.assertEqual(chromium["default_cookies"], {"sid": "1", "theme": "dark"})
+        self.assertEqual(chromium["default_headers"].get("X-Bug-Bounty"), "tag")
+        self.assertEqual(chromium["default_headers"].get("X-Extra"), "v")
+        self.assertNotIn("Cookie", chromium["default_headers"])
+        self.assertNotIn("User-Agent", chromium["default_headers"])
+        confirms = [c for c in calls if c[0] == "confirm"]
+        self.assertEqual(len(confirms), 1)
+        self.assertEqual(confirms[0][2]["headers"], {"Referer": "x"})
+        self.assertEqual(confirms[0][2]["cookies"], {"xsshb": "y"})
 
 
 if __name__ == "__main__":

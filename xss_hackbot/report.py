@@ -54,12 +54,15 @@ def to_markdown(report: dict[str, Any]) -> str:
         "| Severity | Type | Parameter | Payload | HTTP | Context | URL |",
         "|---|---|---|---|---|---|---|",
     ]
+    def _cell(value, limit: int = 0) -> str:
+        text = str(value if value is not None else "").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+        return text[:limit] if limit else text
+
     for f in report.get("findings", []):
-        payload = str(f.get("payload", "")).replace("|", "\\|").replace("\n", " ")[:90]
-        url = str(f.get("url", "")).replace("|", "\\|")
+        payload = _cell(f.get("payload", ""), 90)
         lines.append(
-            f"| {f.get('severity','')} | {f.get('type','')} | {f.get('parameter','')} | `{payload}` | "
-            f"{f.get('http','')} | {f.get('context','')} | {url} |"
+            f"| {_cell(f.get('severity',''))} | {_cell(f.get('type',''))} | {_cell(f.get('parameter',''))} | `{payload}` | "
+            f"{_cell(f.get('http',''))} | {_cell(f.get('context',''))} | {_cell(f.get('url',''))} |"
         )
     if not report.get("findings"):
         lines.append("| - | - | - | - | - | - | - |")

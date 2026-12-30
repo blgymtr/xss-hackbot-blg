@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from xss_hackbot.browser import expected_dialog_ids, parse_cookie_header
 from xss_hackbot.discovery import load_burp_xml_urls, passive_from_files
 from xss_hackbot.notify import TelegramNotifier, format_finding_alert
 from xss_hackbot.report import build_finding_report, write_finding_drafts
@@ -55,6 +56,15 @@ class IntegrationTests(unittest.TestCase):
             self.assertIn("Proof of concept", body)
         md = build_finding_report(report["findings"][1])
         self.assertIn("<img src=x onerror=alert(7)>", md)
+
+    def test_browser_cookie_and_dialog_helpers(self):
+        self.assertEqual(
+            parse_cookie_header("sid=1; theme=dark; malformed; empty="),
+            {"sid": "1", "theme": "dark", "empty": ""},
+        )
+        self.assertEqual(expected_dialog_ids("<img src=x onerror=alert(424242)>"), {"424242"})
+        self.assertEqual(expected_dialog_ids("<svg onload=alert`77`>"), {"77"})
+        self.assertEqual(expected_dialog_ids("<svg onload=alert(document.domain)>"), set())
 
     def test_burp_xml_import(self):
         xml = """<?xml version="1.0"?>

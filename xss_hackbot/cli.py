@@ -122,7 +122,7 @@ def cmd_scan(args) -> int:
         with open(args.json_out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=1, ensure_ascii=False)
         log("INFO", f"report written -> {args.json_out}")
-    return 0 if report.get("findings") is None else 0
+    return 0
 
 
 def cmd_lab(args) -> int:

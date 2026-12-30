@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import time
 
 try:  # optional dependency
@@ -60,6 +61,27 @@ _INSTRUMENT_JS = r"""
 """
 
 
+def parse_cookie_header(header: str) -> dict[str, str]:
+    """Parse a raw `Cookie` header value into a name -> value dict."""
+    out: dict[str, str] = {}
+    for part in str(header or "").split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if name:
+            out[name] = value.strip()
+    return out
+
+
+_DIALOG_ID_RE = re.compile(r"(?:alert|prompt|confirm)\s*(?:\(\s*(\d+)\s*\)|`(\d+)`)")
+
+
+def expected_dialog_ids(payload: str) -> set[str]:
+    """Numeric alert ids embedded in a personalised payload, if any."""
+    return {a or b for a, b in _DIALOG_ID_RE.findall(str(payload or "")) if (a or b)}
+
+
 def normalize_engine(name: str) -> str:
     """Map common browser names to a Playwright browser type."""
     n = (name or "").strip().lower()
@@ -76,13 +98,18 @@ class BrowserVerifier:
     """One shared headless Chromium; call confirm() sequentially."""
 
     def __init__(self, timeout_ms: int = 7000, headless: bool = True, proof_dir: str = "",
-                 proxy: str = "", engine: str = "chromium", wait_ms: int = 1800):
+                 proxy: str = "", engine: str = "chromium", wait_ms: int = 1800,
+                 default_headers: dict | None = None, default_cookies: dict | None = None,
+                 user_agent: str = ""):
         self.timeout_ms = int(timeout_ms)
         self.headless = headless
         self.proof_dir = proof_dir
         self.proxy = (proxy or "").strip()
         self.engine = normalize_engine(engine)
         self.wait_ms = int(wait_ms)
+        self.default_headers = dict(default_headers or {})
+        self.default_cookies = dict(default_cookies or {})
+        self.user_agent = str(user_agent or "")
         self._pw = None
         self._browser = None
 
@@ -137,13 +164,21 @@ class BrowserVerifier:
         wait_ms = self.wait_ms if wait_ms is None else int(wait_ms)
         dialogs: list[str] = []
         t0 = time.time()
-        ctx = self._browser.new_context(ignore_https_errors=True, extra_http_headers=headers or {})
+        merged_headers = dict(self.default_headers)
+        merged_headers.update(headers or {})
+        merged_cookies = dict(self.default_cookies)
+        merged_cookies.update(cookies or {})
+        context_kwargs = {"ignore_https_errors": True, "extra_http_headers": merged_headers}
+        if self.user_agent:
+            context_kwargs["user_agent"] = self.user_agent
         page = None
+        ctx = None
         try:
             parts = urlsplit(url)
             origin = f"{parts.scheme}://{parts.netloc}"
-            if cookies:
-                jar = [{"name": k, "value": v, "url": origin} for k, v in cookies.items()]
+            ctx = self._browser.new_context(**context_kwargs)
+            if merged_cookies:
+                jar = [{"name": str(k), "value": str(v), "url": origin} for k, v in merged_cookies.items()]
                 try:
                     ctx.add_cookies(jar)
                 except Exception:
@@ -189,15 +224,23 @@ class BrowserVerifier:
                 hits = page.evaluate("() => window.__xsshb_sink_hits || []")
             except Exception:
                 hits = []
+            expected = expected_dialog_ids(payload_for_name)
+            if expected:
+                confirmed = any(
+                    re.search(r"(?<!\d)" + re.escape(eid) + r"(?!\d)", str(d or ""))
+                    for d in dialogs for eid in expected
+                )
+            else:
+                confirmed = bool(dialogs)
             shot = ""
-            if self.proof_dir and (dialogs or hits):
+            if self.proof_dir and (confirmed or hits):
                 try:
                     shot = self._screenshot_path(url, payload_for_name)
                     page.screenshot(path=shot, full_page=False)
                 except Exception:
                     shot = ""
             return {
-                "confirmed": bool(dialogs),
+                "confirmed": confirmed,
                 "dialogs": dialogs[:3],
                 "sink_hits": (hits or [])[:6],
                 "screenshot": shot,
@@ -215,6 +258,7 @@ class BrowserVerifier:
             except Exception:
                 pass
             try:
-                ctx.close()
+                if ctx is not None:
+                    ctx.close()
             except Exception:
                 pass

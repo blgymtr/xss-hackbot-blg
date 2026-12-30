@@ -21,7 +21,8 @@ def is_static_url(url: str) -> bool:
     lower = url.lower()
     if lower.startswith(("mailto:", "javascript:", "data:", "tel:", "ftp:")):
         return True
-    if any(x in lower for x in LOOKALIKE_HOSTS):
+    host = urlsplit(lower).hostname or ""
+    if any(x in host for x in LOOKALIKE_HOSTS):
         return True
     path = urlsplit(lower).path
     if "." in path.rsplit("/", 1)[-1]:
@@ -50,8 +51,10 @@ def normalize_url(url: str) -> str:
     if any(ch.isspace() for ch in url):
         return ""
     if "://" not in url:
+        # "example.com:8080/path" / "localhost:3000" are host:port pairs, not schemes.
+        host_port = re.match(r"^[^/:]+:\d+(?:[/?#]|$)", url)
         scheme = urlsplit(url).scheme.lower()
-        if scheme and scheme not in ("http", "https"):
+        if not host_port and scheme and scheme not in ("http", "https"):
             return ""
         url = "https://" + url
     parts = urlsplit(url)

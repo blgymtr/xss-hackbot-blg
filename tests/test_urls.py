@@ -12,12 +12,17 @@ class UrlTests(unittest.TestCase):
         self.assertEqual(normalize_url("example.com"), "https://example.com/")
         self.assertEqual(normalize_url("https://ex.com/a?b=1#frag"), "https://ex.com/a?b=1")
         self.assertEqual(normalize_url("javascript:alert(1)"), "")
+        self.assertEqual(normalize_url("example.com:8080/path?q=1"), "https://example.com:8080/path?q=1")
+        self.assertEqual(normalize_url("localhost:3000"), "https://localhost:3000/")
 
     def test_static_detection(self):
         self.assertTrue(is_static_url("https://ex.com/a.png"))
         self.assertTrue(is_static_url("https://ex.com/a.js?v=1"))
         self.assertTrue(is_static_url("mailto:a@b.c"))
         self.assertFalse(is_static_url("https://ex.com/search?q=1"))
+        # query/path text mentioning a look-alike host must not mark the URL static
+        self.assertFalse(is_static_url("https://ex.com/search?next=https://google.com"))
+        self.assertFalse(is_static_url("https://ex.com/amazonaws/docs"))
 
     def test_inject_query_adds_and_replaces(self):
         u = inject_query("https://ex.com/s?q=old&x=1", "q", "A B")

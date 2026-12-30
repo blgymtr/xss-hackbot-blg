@@ -147,15 +147,29 @@ class Crawler:
         return headers
 
     def _get(self, url: str) -> str:
-        host = urlsplit(url).hostname or ""
-        self.limiter.acquire(host)
-        r = self.session.get(url, headers=self._headers(), timeout=self.config.timeout, allow_redirects=True)
-        if not r.ok:
-            return ""
-        ctype = (r.headers.get("Content-Type") or "").lower()
-        if "html" not in ctype and "javascript" not in ctype and "json" not in ctype and "text" not in ctype:
-            return ""
-        return r.text[:800_000]
+        """GET *url*, following redirects only while they stay inside scope."""
+        current = url
+        for _hop in range(4):
+            host = urlsplit(current).hostname or ""
+            self.limiter.acquire(host)
+            r = self.session.get(
+                current, headers=self._headers(), timeout=self.config.timeout,
+                allow_redirects=False,
+            )
+            location = r.headers.get("Location") if getattr(r, "headers", None) else None
+            if getattr(r, "status_code", 0) in (301, 302, 303, 307, 308) and location:
+                nxt = urljoin(current, location)
+                if self.scope.allows_url(nxt):
+                    current = nxt
+                    continue
+                return ""
+            if not (200 <= int(getattr(r, "status_code", 0) or 0) < 300):
+                return ""
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            if "html" not in ctype and "javascript" not in ctype and "json" not in ctype and "text" not in ctype:
+                return ""
+            return r.text[:800_000]
+        return ""
 
     def active(self, targets: list[str], log=None) -> Discovered:
         """Bounded same-scope live crawl: links, forms, JS params (in memory)."""
@@ -252,16 +266,18 @@ def load_har_urls(path: str) -> list[str]:
     return out
 
 
+def _urls_in_line(line: str) -> list[str]:
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return []
+    return [m.group(0).rstrip(".,)\"'") for m in _ABS_URL_RE.finditer(line)]
+
+
 def load_text_urls(path: str) -> list[str]:
     out: list[str] = []
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            m = _ABS_URL_RE.search(line)
-            if m:
-                out.append(m.group(0).rstrip(".,)\"'"))
+            out.extend(_urls_in_line(line))
     return out
 
 
@@ -269,12 +285,7 @@ def extract_urls_from_text(text: str) -> list[str]:
     """Extract absolute http(s) URLs from pasted text / stdin (same rules as files)."""
     out: list[str] = []
     for line in (text or "").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        m = _ABS_URL_RE.search(line)
-        if m:
-            out.append(m.group(0).rstrip(".,)\"'"))
+        out.extend(_urls_in_line(line))
     return out
 
 

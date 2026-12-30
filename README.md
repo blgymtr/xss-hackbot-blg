@@ -14,7 +14,7 @@ analysis, WAF-bypass payload mutations, optional headless Chromium confirmation
 |---|---|
 | Targets | URL box, **Active discovery** (bounded same-scope live crawl + JS/forms in memory), **Passive** import (HAR export / URL text list), scope globs (`*.target.tld`, `!out-of-scope.target.tld`), skip-static / only-with-parameters toggles |
 | Injection points | query params · path segments + append · file extension · `#fragment` (DOM) · request headers · `postMessage` (DOM) · cookie values · form params · hidden params (376-name wordlist + params found in page JavaScript) |
-| Payloads | 98 de-duplicated payloads: 75 baseline (our xsslab battery) + 31 WAF-bypass + 20 alternate event-handler payloads; context-aware sets for html / attr-dq / attr-sq / script / comment / url / dom; per-payload `waf_variants()` mutations |
+| Payloads | 98 unique payloads after de-duplication (75 baseline from our xsslab battery, 31 WAF-bypass, 20 alternate event-handler payloads — 126 entries before de-dup); context-aware sets for html / attr-dq / attr-sq / script / comment / url / dom; per-payload `waf_variants()` mutations |
 | Engine | threads · req/s per host · WAF bypass · AI assist (optional, redacted) · headless Chromium proof (`browser: on (N)`) · DOM redirect probe with URL-parser-quirk payloads (`dom_redirect_probe`) |
 | Findings | `Severity | Type | Parameter | Payload | HTTP | Context | URL` — `Reflected`, `Confirmed`, `Dom` |
 | Output | live log, counters (Targets, Injection points, Requests, Reflected, Confirmed, WAF, Elapsed), progress bar, ETA, auto-saved `results/scan_YYYYMMDD_HHMMSS.json` + markdown summary |
@@ -27,8 +27,9 @@ Screenshot-by-screenshot feature map: [`docs/FEATURES.md`](docs/FEATURES.md).
 ## Install
 
 ```bash
-python -m pip install requests
+python -m pip install -e .                 # core: installs requests from pyproject.toml
 python -m pip install playwright && python -m playwright install chromium   # only for --browser
+# or: python -m pip install -r requirements.txt
 ```
 
 (Within the rig, `requests` and `playwright` are already present.)
@@ -174,7 +175,7 @@ Flat-mode defaults (when no `--config` base file is passed) mirror the reference
 | Flag | Meaning |
 |---|---|
 | `-t`, `--threads N` | worker threads |
-| `-b`, `--browsers LIST` | browser engine(s): `chromium`, `firefox`, `webkit` (comma list, repeatable; default `chromium`) |
+| `-b`, `--browsers LIST` | browser engine preference list: `chromium`, `firefox`, `webkit` (comma list, repeatable; default `chromium`; the first engine that launches is used) |
 | `--rps N` | requests per second per host (default 5) |
 | `--timeout N` | HTTP timeout in seconds |
 | `--delay N` | extra seconds to sleep before each logical request |
@@ -306,7 +307,7 @@ xss_hackbot/
   notify.py      Telegram + Discord webhook alerts on confirmed findings (opt-in)
   webui.py       local dashboard (stdlib HTTP)
   lab.py         vulnerable multi-context lab for tests/self-test
-tests/           72 unittest cases (scope/urls/payloads/reflection/injection/discovery/scanner/webui/browser/integrations/flat-cli)
+tests/           77 unittest cases (scope/urls/payloads/reflection/injection/discovery/scanner/webui/browser/integrations/flat-cli)
 docs/FEATURES.md screenshot → feature mapping and "not integrated" notes
 ```
 
@@ -322,7 +323,10 @@ python -m unittest discover -s tests -v
 
 * Default rate limit is **5 req/s per host**; set lower per program instructions.
 * Scope allow list + `!exclude` patterns are enforced for targets, discovery links
-  and redirects (redirects are only followed inside scope).
+  and redirects (redirects are only followed inside scope, including discovery fetches).
+* The local dashboard API rejects cross-origin and non-JSON POST requests.
+* Add `.gitignore` entries cover `results/`, `reports/`, `proof/`, `shots/`,
+  `*.har`, `.env` and `xss_hackbot_state.json` so scan artefacts are not committed by accident.
 * No URL-harvesting tooling (katana/gau/waybackurls/hakrawler/gospider) is invoked
   — discovery is live-surface only or from files you already captured.
 * JavaScript is analysed in memory; target JS/JSON is never written to disk.

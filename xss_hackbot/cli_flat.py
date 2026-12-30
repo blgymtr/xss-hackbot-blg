@@ -476,8 +476,8 @@ def flat_config_from_args(args, log=None) -> ScanConfig:
         cfg.screenshots = False
 
     # Notifications (helpers below never send anything; they only print/validate)
-    tg_token = g("tg_token") or g("telegram_token")
-    tg_chat = g("tg_chat") or g("telegram_chat")
+    tg_token = g("tg_token")
+    tg_chat = g("tg_chat")
     if tg_token:
         cfg.telegram_bot_token = str(tg_token)
     if tg_chat:
@@ -518,8 +518,8 @@ def flat_config_from_args(args, log=None) -> ScanConfig:
 def setup_telegram(args=None) -> bool:
     """Print Telegram setup instructions and report env/flag status. No network."""
     token, chat = telegram_config_from_env(
-        getattr(args, "tg_token", None) or getattr(args, "telegram_token", None) or "",
-        getattr(args, "tg_chat", None) or getattr(args, "telegram_chat", None) or "",
+        getattr(args, "tg_token", None) or "",
+        getattr(args, "tg_chat", None) or "",
     )
     print("Telegram setup (nothing is sent by this helper):")
     print("  1. Create a bot with @BotFather and copy the bot token.")
@@ -559,6 +559,7 @@ def collect_input_urls(args, cfg: ScanConfig, scope: Scope, log=None, stdin=None
     """Resolve -u / -l / --har / --burp-xml / --active seeds / stdin into URLs."""
     g = lambda name, default=None: getattr(args, name, default)
     urls: list[str] = []
+    explicit_input = _has_any_target_input(args)
 
     for raw in g("urls") or []:
         clean = normalize_url(str(raw).strip())
@@ -579,8 +580,8 @@ def collect_input_urls(args, cfg: ScanConfig, scope: Scope, log=None, stdin=None
         elif log:
             log("WARN", f"ignoring invalid active target: {str(target).strip()[:100]}")
 
-    # Stdin fallback only when no target was supplied and stdin is not a tty.
-    if not urls and not active_targets:
+    # Stdin fallback only when no target input flag was supplied and stdin is not a tty.
+    if not explicit_input and not urls and not active_targets:
         stream = stdin if stdin is not None else sys.stdin
         text = ""
         try:

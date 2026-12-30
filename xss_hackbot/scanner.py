@@ -394,7 +394,7 @@ class Scanner:
     def _phase3(self, candidates: list[ConfirmCandidate], points: list[InjectionPoint]) -> None:
         cfg = self.config
         try:
-            from .browser import BrowserVerifier
+            from .browser import BrowserVerifier, parse_cookie_header
         except Exception as exc:
             self.log("WARN", f"browser unavailable: {str(exc)[:120]}")
             return
@@ -403,16 +403,35 @@ class Scanner:
             return
 
         engines = list(getattr(cfg, "browsers", None) or ["chromium"])
-        engine = engines[0] if engines else "chromium"
         headless = bool(getattr(cfg, "browser_headless", True))
         proof_dir = cfg.proof_dir if getattr(cfg, "screenshots", True) else ""
-        wait_ms = int(getattr(cfg, "browser_wait_ms", 1800) or 1800)
-        verifier = BrowserVerifier(timeout_ms=cfg.browser_timeout_ms, proof_dir=proof_dir, proxy=cfg.proxy,
-                                   headless=headless, engine=engine, wait_ms=wait_ms)
-        try:
-            verifier.start()
-        except Exception as exc:
-            self.log("WARN", f"browser start failed: {str(exc)[:140]}")
+        wait_ms_val = getattr(cfg, "browser_wait_ms", 1800)
+        wait_ms = 1800 if wait_ms_val is None else int(wait_ms_val)
+        base_headers = self._headers()
+        user_agent = base_headers.pop("User-Agent", cfg.user_agent)
+        base_headers.pop("Cookie", None)
+        base_cookies = parse_cookie_header(getattr(cfg, "cookie_header", ""))
+        verifier = None
+        last_error = ""
+        for engine in engines:
+            candidate_verifier = BrowserVerifier(
+                timeout_ms=cfg.browser_timeout_ms, proof_dir=proof_dir, proxy=cfg.proxy,
+                headless=headless, engine=engine, wait_ms=wait_ms,
+                default_headers=base_headers, default_cookies=base_cookies,
+                user_agent=user_agent,
+            )
+            try:
+                candidate_verifier.start()
+                verifier = candidate_verifier
+                break
+            except Exception as exc:
+                last_error = str(exc)[:140]
+                try:
+                    candidate_verifier.close()
+                except Exception:
+                    pass
+        if verifier is None:
+            self.log("WARN", f"browser start failed: {last_error}")
             return
         self.log("INFO", f"browser ready ({verifier.engine}, {cfg.browser_pages} page slot, "
                          f"{'headless' if headless else 'visible'})")
@@ -423,13 +442,13 @@ class Scanner:
                 if self._stop.is_set():
                     break
                 key = (cand.point.label, cand.url, cand.context)
+                if key in seen_confirm:
+                    continue
                 result = verifier.confirm(
                     cand.url, headers=cand.headers, cookies=cand.cookies,
                     payload_for_name=cand.payload,
                 )
                 if result["confirmed"]:
-                    if key in seen_confirm:
-                        continue
                     seen_confirm.add(key)
                     self._bump(confirmed=1)
                     dialog = (result["dialogs"] or [""])[0]
@@ -448,10 +467,10 @@ class Scanner:
             dom_budget = max(0, int(getattr(cfg, "max_browser_checks", 30)) - len(candidates))
             spent = 0
             for point in typed_points:
-                if self._stop.is_set() or spent >= max(1, dom_budget):
+                if self._stop.is_set() or spent >= dom_budget:
                     break
                 for raw in dom_payloads:
-                    if spent >= max(1, dom_budget):
+                    if spent >= dom_budget:
                         break
                     pers = personalize(raw, random.randint(100000, 999999))
                     spent += 1

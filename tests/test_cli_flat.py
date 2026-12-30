@@ -145,6 +145,9 @@ class FlatConfigTests(unittest.TestCase):
         self.assertFalse(cfg.telegram_on_confirmed and cfg.discord_on_confirmed)
 
     def test_url_filter_toggles(self):
+        cfg_zero = self._cfg(["--wait", "0", "--scope", "*.t.example"])
+        self.assertEqual(cfg_zero.browser_wait_ms, 0)
+
         cfg = self._cfg(["--no-query", "--no-path", "--no-ext", "--no-browser"])
         self.assertFalse(cfg.browser)
         self.assertFalse(cfg.injection.query)
@@ -332,6 +335,15 @@ class FlatInputTests(unittest.TestCase):
             self.assertEqual(prepare_targets(urls + ["https://other.example/b?y=2"], cfg, scope),
                              ["https://t.example/search?q=1", "https://t.example/no-scheme?z=3",
                               "https://t.example/a?x=1"])
+
+    def test_explicit_input_flag_suppresses_stdin_fallback(self):
+        args = build_flat_parser().parse_args(["-l", "does-not-exist.txt", "--scope", "*.t.example"])
+        cfg = flat_config_from_args(args)
+        scope = Scope(cfg.scopes, cfg.exclusions)
+        stream = io.StringIO("https://t.example/from-stdin?q=1\n")
+        urls = collect_input_urls(args, cfg, scope, stdin=stream, log=lambda *a: None)
+        self.assertEqual(urls, [])
+        self.assertEqual(stream.read(), "https://t.example/from-stdin?q=1\n")
 
     def test_stdin_when_no_target_and_not_a_tty(self):
         args = build_flat_parser().parse_args(["--scope", "*.t.example"])

@@ -198,7 +198,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}
 th{text-align:left;color:var(--dim);font-weight:600;font-size:10px;text-transform:uppercase;letter-spacing:.5px;padding:6px 8px;border-bottom:1px solid var(--line)}
 td{padding:5px 8px;border-bottom:1px solid #16233d;vertical-align:top;word-break:break-all}
 .sev-high,.sev-critical{color:var(--red);font-weight:700}.sev-medium,.sev-low{color:var(--amber)}.sev-info{color:var(--dim)}
-.type-Confirmed{color:var(--green);font-weight:700}.type-DOM{color:var(--blue);font-weight:700}.type-Reflected{color:var(--amber)}
+.type-Confirmed{color:var(--green);font-weight:700}.type-DOM,.type-Dom{color:var(--blue);font-weight:700}.type-Reflected{color:var(--amber)}
 .tblwrap{max-height:330px;overflow:auto}
 .log{padding:8px 12px;max-height:300px;overflow:auto;font-size:12px;background:#080d1a}
 .log div{white-space:pre-wrap;word-break:break-word;padding:1px 0}
@@ -393,13 +393,13 @@ function addTargets(){
   var lines=document.getElementById("urlInput").value.split(/\n+/).map(function(s){return s.trim()}).filter(Boolean);
   fetch("/api/targets",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({urls:lines})}).then(function(){document.getElementById("urlInput").value="";load();});
 }
-function clearTargets(){fetch("/api/targets/clear",{method:"POST",body:"{}"}).then(load);}
+function clearTargets(){fetch("/api/targets/clear",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(load);}
 function discover(mode){
   var files=document.getElementById("passiveFiles").value.split(",").map(function(s){return s.trim()}).filter(Boolean);
   fetch("/api/discover",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:mode,files:files})}).then(load);
 }
-function startScan(){fetch("/api/scan/start",{method:"POST",body:"{}"}).then(load);}
-function stopScan(){fetch("/api/scan/stop",{method:"POST",body:"{}"}).then(load);}
+function startScan(){fetch("/api/scan/start",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(load);}
+function stopScan(){fetch("/api/scan/stop",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(load);}
 var lastLog=0;
 function fmt(n){return (n==null?0:n).toString();}
 function render(s){
@@ -482,7 +482,21 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, {"running": st["running"], "stats": st["stats"]})
         return self._json(404, {"error": "not found"})
 
+    def _is_same_origin(self) -> bool:
+        """Reject cross-origin browser POSTs (CSRF against the local dashboard)."""
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        host = (self.headers.get("Host") or "").strip()
+        return origin in (f"http://{host}", f"https://{host}")
+
+    def _is_json_request(self) -> bool:
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        return ctype == "application/json"
+
     def do_POST(self):  # noqa: N802
+        if not self._is_same_origin() or not self._is_json_request():
+            return self._json(403, {"error": "forbidden"})
         path = urlparse(self.path).path
         body = self._read_json()
         if path == "/api/targets":

@@ -33,8 +33,9 @@ payload/WAF study (`battery.py`, `server.py`, `report.md`, `waf_results*.json`).
 * `katana` / `gau` / `waybackurls` / `hakrawler` / `gospider` / `xurls` — banned by the workspace canon
   ("URL HARVESTING BANNED"). Active discovery is our own same-scope crawler; passive discovery only
   reads files the researcher already captured from an authorised browser session.
-* No automatic submissions, no external transmission except the optional, explicitly-enabled AI call
-  (which is redacted and can be disabled with `--no-ai` / by not setting the API key).
+* No automatic submissions. External transmission is opt-in only: the AI call (redacted, enabled
+  with `--ai` / disabled by not setting the API key) and Telegram / Discord alerts on confirmed
+  findings (disabled with `--no-telegram` / `--no-discord` or by not configuring credentials).
 
 ## Relationship to our xsslab
 
@@ -143,7 +144,7 @@ exist unless `--no-telegram` / `--no-discord`; per-host rate stays 5 req/s by de
 | `--all-payloads` | `ScanConfig.all_payloads`; every battery payload, ignores per-point cap |
 | `--max-per-point N`, `--payload-limit N` | existing per-point caps |
 | `-t`, `--threads N` | `ScanConfig.threads` |
-| `-b`, `--browsers LIST` | `ScanConfig.browsers` (`chromium`/`firefox`/`webkit`, comma list; `BrowserVerifier(engine=…)`) |
+| `-b`, `--browsers LIST` | `ScanConfig.browsers` (`chromium`/`firefox`/`webkit`, comma list; first engine that launches is used via `BrowserVerifier(engine=…)`) |
 | `--rps N`, `--timeout N`, `--delay N` | per-host rate, HTTP timeout, extra delay before each request |
 | `--wait N` | seconds after browser page load → `browser_wait_ms` (`BrowserVerifier(wait_ms=…)`) |
 | `--browser` / `--no-browser` | `ScanConfig.browser` (flat default: on) |
